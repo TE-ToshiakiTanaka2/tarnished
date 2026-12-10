@@ -61,9 +61,9 @@ check_pair "claude: scripts tree" \
 check_pair "claude: shell rules" \
     ".claude/rules/shell.md" "templates/claude/.claude/rules/shell.md"
 
-# --- Codex projections vs codex template -------------------------------------
-check_pair "codex: .agents skills" \
-    ".agents" "templates/codex/.agents"
+# --- Shared .agents skills and Codex config vs codex template ---------------
+check_pair "shared: .agents skills" \
+    ".agents/skills" "templates/codex/.agents/skills"
 check_pair "codex: config.toml" \
     ".codex/config.toml" "templates/codex/.codex/config.toml"
 
