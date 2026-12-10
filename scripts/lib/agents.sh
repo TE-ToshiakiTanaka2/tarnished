@@ -140,6 +140,19 @@ agent_ids_text() {
     printf '%s\n' "${joined//,/, }"
 }
 
+# Print the display names of the given ids, comma-separated.
+# Usage: agent_display_list <id>...    e.g. "Claude Code, Codex CLI"
+agent_display_list() {
+    local -a names=()
+    local id
+    for id in "$@"; do
+        names+=("$(agent_field "$id" display)")
+    done
+    local joined
+    joined="$(printf '%s, ' "${names[@]}")"
+    printf '%s\n' "${joined%, }"
+}
+
 # Print the legacy ai_profile values as a comma-separated list.
 # Usage: agent_legacy_profiles_text
 agent_legacy_profiles_text() {

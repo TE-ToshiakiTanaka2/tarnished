@@ -397,3 +397,207 @@ _write_profile() {
     _assert_json_equal "$ROW4" "$(tail -n 1 <<< "$output")"
     rm -rf "$scratch"
 }
+
+# --- CLI, prompt and console output (Step 5) ----------------------------------
+
+# _in_scratch: run the rest of the test inside a fresh project directory.
+_in_scratch() {
+    SCRATCH="$(mktemp -d)"
+    mkdir "$SCRATCH/proj"
+    cd "$SCRATCH/proj"
+}
+
+teardown() {
+    cd /
+    case "${SCRATCH:-}" in
+        /tmp/*) rm -rf "$SCRATCH" ;;
+    esac
+}
+
+@test "FR-2: the four acceptance invocations scaffold and record the selection" {
+    local spec args expected
+    for spec in "--primary codex --reviewer claude|$ROW4" \
+        "--primary claude --reviewer codex|$ROW2" \
+        "--primary claude --reviewer none|$ROW1" \
+        "--primary codex --reviewer none|$ROW5"; do
+        _in_scratch
+        args="${spec%%|*}"
+        expected="${spec#*|}"
+        # shellcheck disable=SC2086
+        run bash "$SETUP_SH" --lang rust $args -y proj
+        assert_success
+        run jq -c '{ai_profile, primary_agent_id, review_agent_id, installed_agents,
+            primary_agent, review_agent}' .tarnished/agent-profile.json
+        assert_output "$(jq -c '{ai_profile, primary_agent_id: .primary,
+            review_agent_id: .review, installed_agents: .installed,
+            primary_agent: .primary_display, review_agent: .review_display}' <<< "$expected")"
+        run jq -c '.scaffold_options | {ai_profile, codex_enabled, primary_agent_id,
+            review_agent_id, installed_agents}' .tarnished-manifest.json
+        assert_output "$(jq -c '{ai_profile, codex_enabled, primary_agent_id: .primary,
+            review_agent_id: .review, installed_agents: .installed}' <<< "$expected")"
+        cd /
+        rm -rf "$SCRATCH"
+    done
+}
+
+@test "CLI rejects contradictions, unknown ids and missing values" {
+    _in_scratch
+    local spec
+    for spec in \
+        "--primary none|Unknown agent 'none' for --primary (valid: claude, codex)" \
+        "--reviewer agy|Unknown agent 'agy' for --reviewer (valid: claude, codex, none)" \
+        "--primary claude --reviewer claude|--primary and --reviewer name the same agent 'claude'" \
+        "--ai-profile codex-main --primary claude|--ai-profile codex-main implies primary 'codex' and reviewer 'claude'" \
+        "--ai-profile codex-main --reviewer none|--ai-profile codex-main implies primary 'codex'" \
+        "--ai-profile dual --reviewer none|dual is a legacy profile and cannot be combined with --primary/--reviewer" \
+        "--ai-profile solo|Unknown --ai-profile 'solo' (expected: claude-main, codex-main, dual)" \
+        "--primary|--primary requires a value (one of: claude, codex)" \
+        "--reviewer|--reviewer requires a value (one of: claude, codex, none)" \
+        "--agy|Unknown option: --agy"; do
+        # shellcheck disable=SC2086
+        run bash "$SETUP_SH" --lang rust -y proj ${spec%%|*}
+        assert_failure
+        assert_output --partial "${spec#*|}"
+    done
+    [[ ! -e .tarnished ]]
+}
+
+@test "accepted combinations: --ai-profile claude-main --reviewer codex, --primary codex --codex" {
+    _in_scratch
+    run bash "$SETUP_SH" --lang rust --ai-profile claude-main --reviewer codex -y proj
+    assert_success
+    run jq -r .review_agent_id .tarnished/agent-profile.json
+    assert_output "codex"
+}
+
+@test "maintenance modes reject the agent options" {
+    _in_scratch
+    local opt
+    for opt in "--primary codex" "--reviewer none" "--codex" "--ai-profile dual"; do
+        # shellcheck disable=SC2086
+        run bash "$SETUP_SH" --upgrade $opt -y
+        assert_failure
+        assert_output --partial "--upgrade does not accept agent selection (--primary, --reviewer, --ai-profile, agent install flags); the manifest records it"
+        # shellcheck disable=SC2086
+        run bash "$SETUP_SH" --create-manifest $opt -y
+        assert_failure
+        assert_output --partial "--create-manifest does not accept agent selection"
+        # shellcheck disable=SC2086
+        run bash "$SETUP_SH" --refresh $opt -y
+        assert_failure
+        assert_output --partial "--refresh accepts only --dry-run and --yes"
+    done
+}
+
+@test "an existing project rejects the agent options as scaffold flags" {
+    _in_scratch
+    run bash "$SETUP_SH" --lang rust -y proj
+    assert_success
+    local opt
+    for opt in "--primary codex" "--reviewer none" "--codex"; do
+        # shellcheck disable=SC2086
+        run bash "$SETUP_SH" $opt -y
+        assert_failure
+        assert_output --partial "Existing Tarnished project"
+    done
+}
+
+@test "add-module warns about and resets the agent options" {
+    _in_scratch
+    run bash "$SETUP_SH" --monorepo --module backend:python -y monorepo
+    assert_success
+    cp .tarnished/agent-profile.json "$SCRATCH/profile-before"
+    run bash "$SETUP_SH" --add-module frontend --lang node --codex --primary codex --reviewer none -y
+    assert_success
+    assert_output --partial "--codex is ignored in add-module mode (AI agents were set up by the original --monorepo init)"
+    assert_output --partial "--primary is ignored in add-module mode"
+    assert_output --partial "--reviewer is ignored in add-module mode"
+    [[ ! -e .codex ]]
+    cmp "$SCRATCH/profile-before" .tarnished/agent-profile.json
+}
+
+# _prompt <answers...> [-- <setup flags>]: drive prompt_agent_selection with
+# scripted answers on a simulated TTY and print the resolved selection.
+_prompt() {
+    local -a answers=() flags=()
+    while [[ $# -gt 0 && "$1" != -- ]]; do answers+=("$1"); shift; done
+    [[ "${1:-}" != -- ]] || shift
+    flags=("$@")
+    run bash -c '
+        source "$1/setup.sh"
+        shift
+        answers_file=$(mktemp)
+        while [[ "$1" != ::: ]]; do printf "%s\n" "$1" >> "$answers_file"; shift; done
+        shift
+        check_tty_available() { return 0; }
+        _agent_prompt_say() { :; }
+        exec 4< "$answers_file"
+        _agent_prompt_read() { local l; IFS= read -r l <&4; printf "%s" "$l"; }
+        AI_INSTALL_REQUESTED=()
+        for flag in "$@"; do AI_INSTALL_REQUESTED+=("${flag#--}"); done
+        prompt_agent_selection > /dev/null
+        resolve_cli_agent_selection' _ "$SCRIPT_DIR" "${answers[@]}" ::: "${flags[@]}"
+}
+
+@test "prompt: Enter/Enter yields claude/none, and claude/codex with --codex" {
+    _prompt "" ""
+    assert_success
+    _assert_json_equal "$ROW1" "$output"
+    _prompt "" "" -- --codex
+    assert_success
+    _assert_json_equal "$ROW2" "$output"
+}
+
+@test "prompt: explicit choices and invalid entries" {
+    # primary 2 (codex), reviewer list is None, Claude Code -> default claude
+    _prompt "2" ""
+    _assert_json_equal "$ROW4" "$output"
+    _prompt "2" "1"
+    _assert_json_equal "$ROW5" "$output"
+    _prompt "1" "2"
+    _assert_json_equal "$ROW2" "$output"
+    _prompt "1" "1" -- --codex
+    _assert_json_equal "$ROW3" "$output"
+    # invalid entries warn and use the defaults
+    _prompt "9" "x"
+    _assert_json_equal "$ROW1" "$output"
+}
+
+@test "prompt is skipped when a role option was given or no TTY is available" {
+    run bash -c 'source "$1/setup.sh"; check_tty_available() { return 0; }
+        _agent_prompt_read() { echo "SHOULD-NOT-READ"; exit 9; }
+        AI_PROFILE_SET=true; AI_PROFILE=dual; prompt_agent_selection; echo skipped' _ "$SCRIPT_DIR"
+    assert_output --partial "skipped"
+    run bash -c 'source "$1/setup.sh"; check_tty_available() { return 0; }
+        _agent_prompt_read() { exit 9; }
+        AI_REVIEW_REQUESTED=none; prompt_agent_selection; echo skipped' _ "$SCRIPT_DIR"
+    assert_output --partial "skipped"
+    run bash -c 'source "$1/setup.sh"; check_tty_available() { return 1; }
+        _agent_prompt_read() { exit 9; }
+        prompt_agent_selection; resolve_cli_agent_selection' _ "$SCRIPT_DIR"
+    _assert_json_equal "$ROW1" "$output"
+}
+
+@test "--help lists --primary, --reviewer and the generated agents" {
+    run bash "$SETUP_SH" --help
+    assert_success
+    assert_output --partial "--primary <agent>"
+    assert_output --partial "--reviewer <agent|none>"
+    assert_output --partial "Available Agents:"
+    assert_output --partial "claude              Claude Code (always installed)"
+    assert_output --partial "--codex             Install Codex CLI (optional agent"
+}
+
+@test "summary and banner report installed agents and the .agents skills line" {
+    _in_scratch
+    run bash "$SETUP_SH" --lang rust -y proj
+    assert_output --partial "Installed agents:     Claude Code"
+    refute_output --partial ".agents skills"
+    refute_output --partial "Codex workflow:"
+    cd /
+    rm -rf "$SCRATCH"
+    _in_scratch
+    run bash "$SETUP_SH" --lang rust --codex -y proj
+    assert_output --partial "Installed agents:     Claude Code, Codex CLI"
+    assert_output --partial ".agents skills (Codex CLI): issue → design → implement → review → pr"
+}

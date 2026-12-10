@@ -1702,7 +1702,12 @@ show_interactive_mode_error() {
     echo "  --mysql               Include MySQL database service"
     echo "  --redis               Include Redis cache/broker service"
     echo "  --celery              Include Celery task queue (requires Python)"
-    echo "  --codex               Include OpenAI Codex CLI integration"
+    echo "  --primary <agent>     Primary agent: $(agent_ids_text)"
+    echo "  --reviewer <agent>    External reviewer: $(agent_ids_text "$AGENT_REVIEW_NONE")"
+    local agent_id
+    while IFS= read -r agent_id; do
+        printf '  %-21s Install %s (optional agent)\n' "--${agent_id}" "$(agent_field "$agent_id" display)"
+    done < <(agent_optional_ids)
     echo "  --github-actions      Include GitHub Project integration"
     echo "  -y, --yes             Skip confirmation prompts (required for non-interactive)"
     echo ""
