@@ -53,6 +53,7 @@ case "${INSTALLER_MODE:-ok}" in
         ;;
     fail) echo "Fatal: simulated failure" >&2; exit 1 ;;
     nobin) exit 0 ;;
+    hang) trap "" TERM; sleep 30 ;;
 esac
 EOF
     ln -s "$(command -v cp)" "$BIN/cp"
@@ -69,6 +70,8 @@ teardown() {
 _run_setup_agy() {
     run env -i HOME="$SCRATCH/home" PATH="${TEST_PATH:-$BIN}" SCRATCH="$SCRATCH" \
         TMPDIR="$SCRATCH/tmp" INSTALLER_MODE="${INSTALLER_MODE:-ok}" \
+        _SETUP_AGY_INSTALL_TIMEOUT="${_SETUP_AGY_INSTALL_TIMEOUT:-}" \
+        _SETUP_AGY_INSTALL_KILL_AFTER="${_SETUP_AGY_INSTALL_KILL_AFTER:-}" \
         AGY_INSTALLER_URL="${AGY_INSTALLER_URL:-file://$SCRATCH/install.sh}" \
         bash -c 'set -e; source "$1"; setup_agy; echo "survived-set-e rc=$?"' _ "$AGY_HELPER"
 }
@@ -143,19 +146,29 @@ _assert_guidance() {
 
 @test "setup_agy warns and returns 0 when the installer times out" {
     # A timeout mock that reports 124 as coreutils does on expiry, and
-    # records the limit it was given.
+    # records the arguments it was given.
     rm "$BIN/timeout"
     cat > "$BIN/timeout" <<'EOF'
 #!/bin/bash
-echo "$1" >> "$SCRATCH/timeout.log"
+echo "$*" >> "$SCRATCH/timeout.log"
 exit 124
 EOF
     chmod +x "$BIN/timeout"
     _run_setup_agy
     _assert_invariants
-    assert_output --partial "  [WARN] The Antigravity CLI installer failed (exit 124)"
+    assert_output --partial "  [WARN] The Antigravity CLI installer did not finish within 600s and was stopped (exit 124)"
     _assert_hint
-    assert_equal "$(cat "$SCRATCH/timeout.log")" "600"
+    [[ "$(cat "$SCRATCH/timeout.log")" == "--kill-after=30 600 bash "* ]]
+}
+
+@test "setup_agy kills a TERM-ignoring installer at the deadline and returns 0" {
+    ln -s "$(command -v sleep)" "$BIN/sleep"
+    local start="$SECONDS"
+    INSTALLER_MODE=hang _SETUP_AGY_INSTALL_TIMEOUT=1 _SETUP_AGY_INSTALL_KILL_AFTER=1 _run_setup_agy
+    _assert_invariants
+    assert_output --partial "  [WARN] The Antigravity CLI installer did not finish within 1s and was stopped (exit 137)"
+    _assert_hint
+    [[ $((SECONDS - start)) -lt 10 ]]
 }
 
 @test "setup_agy warns when the installer succeeds but leaves no binary" {

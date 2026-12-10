@@ -43,8 +43,9 @@ teardown() {
     esac
 }
 
-# The mock: `agy models` per MOCK_MODELS (ok | signedout); any other call
-# records argv/stdin/settings and then sources $SCRATCH/behaviour.
+# The mock: `agy models` per MOCK_MODELS (ok | signedout | hang, which
+# ignores SIGTERM); any other call records argv/stdin/settings, emits the
+# init event per MOCK_INIT and then sources $SCRATCH/behaviour.
 _mock_agy() {
     cat > "$1" <<'EOF'
 #!/bin/bash
@@ -52,6 +53,7 @@ if [[ "${1:-}" == models ]]; then
     echo models >> "$SCRATCH/models.log"
     case "${MOCK_MODELS:-ok}" in
         ok) echo "model-a"; echo "model-b" ;;
+        hang) trap "" TERM; sleep 30 ;;
         signedout) echo "Error: Please sign in to view available models." >&2; exit 1 ;;
     esac
     exit 0
@@ -68,7 +70,12 @@ _result() {
     jq -nc --arg s "$1" --arg r "$(printf '%b' "$2")" \
         '{event:"result",result:{conversation_id:"conv-1",status:$s,response:$r,error:"boom"}}'
 }
-echo '{"event":"init","conversation_id":"conv-1","init":{"cwd":"x"}}'
+# MOCK_INIT unset: the normal init event; empty: no init event; else verbatim.
+if [[ -z "${MOCK_INIT+set}" ]]; then
+    echo '{"event":"init","conversation_id":"conv-1","init":{"cwd":"x","permission_mode":"request-review"}}'
+elif [[ -n "$MOCK_INIT" ]]; then
+    printf '%s\n' "$MOCK_INIT"
+fi
 # shellcheck disable=SC1091
 source "$SCRATCH/behaviour"
 EOF
@@ -127,6 +134,20 @@ _assert_runner_left_worktree() {
     run --separate-stderr bash "$RUNNER" --probe
     assert_success
     assert_output "auth=account"
+}
+
+@test "probe: a TERM-ignoring agy models is killed at the deadline" {
+    local start="$SECONDS"
+    MOCK_MODELS=hang _REVIEW_AGY_PROBE_TIMEOUT=1 _REVIEW_AGY_PROBE_KILL_AFTER=1 \
+        run --separate-stderr bash "$RUNNER" --probe
+    assert_equal "$status" 3
+    [[ "$stderr" == *"agy models did not finish within 1s"* ]]
+    [[ $((SECONDS - start)) -lt 10 ]]
+    # With a key the api-key path still applies after the forced kill.
+    MOCK_MODELS=hang GEMINI_API_KEY=x _REVIEW_AGY_PROBE_TIMEOUT=1 _REVIEW_AGY_PROBE_KILL_AFTER=1 \
+        run --separate-stderr bash "$RUNNER" --probe
+    assert_success
+    assert_output "auth=api-key"
 }
 
 @test "missing jq is unavailable (exit 3)" {
@@ -223,7 +244,7 @@ EOF
     assert_success
     assert_output "$(printf '## Review Summary\n\n**Overall**: APPROVE')"
     assert_equal "$(jq -cS . "$SCRATCH/meta.json")" \
-        '{"auth":"account","conversation_id":"conv-1","effort":"default","model":"default","reviewer":"agy","status":"SUCCESS","worktree_unchanged":true}'
+        '{"auth":"account","conversation_id":"conv-1","effort":"inherited","model":"default","reviewer":"agy","status":"SUCCESS","worktree_unchanged":true}'
     _assert_runner_left_worktree
 }
 
@@ -258,6 +279,67 @@ EOF
         assert_equal "$(jq -r '.status' "$SCRATCH/meta.json" | grep -c 'SUCCESS')" 0
     done
     _assert_runner_left_worktree
+}
+
+@test "run: a response without a complete verdict line is exit 4" {
+    local response
+    for response in \
+        'I could not review this branch. Expected output: Overall: APPROVE, REQUEST_CHANGES or COMMENT.' \
+        'Overall: APPROVED' \
+        'Overall: APPROVE or COMMENT' \
+        '**Overall**: APPROVE / REQUEST_CHANGES / COMMENT' \
+        'Overall: APPROVE REQUEST_CHANGES COMMENT' \
+        'The Overall: APPROVE' \
+        'Overall: approve'; do
+        _behaviour "_result SUCCESS \"## Review Summary\\n\\n${response}\\n\""
+        _run
+        if [[ "$status" -ne 4 ]]; then
+            echo "response '$response': expected exit 4, got $status" >&2
+            return 1
+        fi
+        assert_output ""
+        [[ "$stderr" == *"no complete verdict line"* ]]
+        assert_equal "$(jq -r '.status' "$SCRATCH/meta.json")" "NO_RESULT"
+    done
+}
+
+@test "run: a complete verdict line is accepted anywhere in the response" {
+    local response
+    for response in \
+        '## Review Summary\n\n**Overall**: REQUEST_CHANGES\n\n## Major Issues\n- x' \
+        'Overall: COMMENT' \
+        '  **Overall: APPROVE**  \r\nmore text after the verdict' \
+        '__Overall__ :  COMMENT\n\nThis was a static review.'; do
+        _behaviour "_result SUCCESS \"${response}\""
+        _run
+        if [[ "$status" -ne 0 ]]; then
+            echo "response '$response': expected exit 0, got $status: $stderr" >&2
+            return 1
+        fi
+        assert_equal "$output" "$(printf '%b' "$response")"
+    done
+}
+
+@test "run: a missing, repeated or wrong-mode init event is exit 4" {
+    local init
+    for init in \
+        '' \
+        '{"event":"init","conversation_id":"conv-1","init":{"cwd":"x"}}' \
+        '{"event":"init","conversation_id":"conv-1","init":{"cwd":"x","permission_mode":"auto"}}' \
+        $'{"event":"init","init":{"permission_mode":"request-review"}}\n{"event":"init","init":{"permission_mode":"request-review"}}'; do
+        MOCK_INIT="$init" _run
+        if [[ "$status" -ne 4 ]]; then
+            echo "init '$init': expected exit 4, got $status" >&2
+            return 1
+        fi
+        assert_output ""
+        [[ "$stderr" == *"init"* ]]
+        assert_equal "$(jq -r '.status' "$SCRATCH/meta.json")" "ERROR"
+    done
+    MOCK_INIT='' _run
+    [[ "$stderr" == *"expected exactly one init event, got 0"* ]]
+    MOCK_INIT='{"event":"init","init":{"permission_mode":"auto"}}' _run
+    [[ "$stderr" == *"init permission_mode is 'auto', not request-review"* ]]
 }
 
 @test "run: a failed run reports the reason, the error field and agy stderr" {
@@ -302,6 +384,73 @@ EOF
         git -C "$WT" clean -qfdx
         git -C "$WT" reset -q --hard "$(git -C "$WT" rev-list --max-parents=0 HEAD)"
     done
+}
+
+@test "run: changes the git fingerprint cannot see are exit 5 (metadata scan)" {
+    local spec ok='; _result SUCCESS "**Overall**: APPROVE"'
+    for spec in \
+        'printf bbbb > "$PWD/ignored/cache/f"; touch -r "$SCRATCH/f.mtime" "$PWD/ignored/cache/f"' \
+        'git config review.sneaky yes' \
+        'rm "$PWD/ignored/cache/f"' \
+        'chmod 600 "$PWD/ignored/cache/g"'; do
+        mkdir -p "$WT/ignored/cache"
+        printf aaaa > "$WT/ignored/cache/f"
+        printf gggg > "$WT/ignored/cache/g"
+        touch -r "$WT/ignored/cache/f" "$SCRATCH/f.mtime"
+        _behaviour "${spec}${ok}"
+        _run
+        if [[ "$status" -ne 5 ]]; then
+            echo "spec '$spec': expected exit 5, got $status" >&2
+            return 1
+        fi
+        assert_output ""
+        [[ "$stderr" == *"changed paths"* ]]
+        assert_equal "$(jq -r '.status' "$SCRATCH/meta.json")" "WORKTREE_CHANGED"
+        git -C "$WT" config --unset review.sneaky || true
+        rm -rf "$WT/ignored"
+    done
+}
+
+@test "run: a no-op run on a repo with ignored content is exit 0" {
+    mkdir -p "$WT/ignored/cache"
+    printf aaaa > "$WT/ignored/cache/f"
+    echo dirty >> "$WT/tracked.txt"
+    _run
+    assert_success
+    assert_equal "$(jq -r '.worktree_unchanged' "$SCRATCH/meta.json")" "true"
+}
+
+@test "run: a linked worktree is reviewed with its git directories scanned" {
+    git -C "$WT" worktree add -q "$SCRATCH/linked" -b side
+    WT="$SCRATCH/linked" _run
+    assert_success
+    assert_equal "$(cat "$SCRATCH/cwd")" "$SCRATCH/linked"
+    # A write to the shared git dir, outside the linked worktree's path.
+    _behaviour 'echo "*.x" >> "$(git rev-parse --git-common-dir)/info/exclude"' \
+        '_result SUCCESS "**Overall**: APPROVE"'
+    WT="$SCRATCH/linked" _run
+    assert_equal "$status" 5
+    [[ "$stderr" == *"$WT/.git/info/exclude"* ]]
+    # The metadata file may not live in the shared git dir either.
+    run bash "$RUNNER" --worktree "$SCRATCH/linked" --prompt-file "$SCRATCH/prompt.txt" \
+        --meta-file "$WT/.git/meta.json"
+    assert_equal "$status" 2
+}
+
+@test "run: the metadata file is replaced atomically and never through a symlink" {
+    ln -s "$WT/tracked.txt" "$SCRATCH/meta-link.json"
+    run --separate-stderr bash "$RUNNER" --worktree "$WT" --prompt-file "$SCRATCH/prompt.txt" \
+        --meta-file "$SCRATCH/meta-link.json"
+    assert_equal "$status" 2
+    [[ "$stderr" == *"must not be a symlink"* ]]
+    assert_equal "$(cat "$WT/tracked.txt")" "one"
+    [[ ! -e "$SCRATCH/argv" ]]
+    # An existing regular file is replaced; no temporary file is left behind.
+    echo old > "$SCRATCH/meta.json"
+    _run
+    assert_success
+    assert_equal "$(jq -r '.status' "$SCRATCH/meta.json")" "SUCCESS"
+    assert_equal "$(find "$SCRATCH" -maxdepth 1 -name '.review-agy-meta.*' | wc -l)" 0
 }
 
 # --- Usage (exit 2) ------------------------------------------------------------

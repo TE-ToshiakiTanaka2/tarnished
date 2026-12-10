@@ -11,7 +11,8 @@
 # 0, logs [WARN] with a manual-recovery hint, and never calls sudo. It never
 # executes `agy` itself (any run creates CLI state under ~/.gemini); presence
 # is tested with `-x` / `command -v` only. The installer is bounded by
-# `timeout` so an unreachable download cannot block container creation.
+# `timeout` (with a forced-kill deadline) so an unreachable download or a
+# hung installer cannot block container creation.
 #
 # Override the installer source (for example a mirror or a local copy)
 # without editing this file: AGY_INSTALLER_URL=<url> (any curl/wget URL,
@@ -39,7 +40,11 @@ setup_agy() {
     local bin_dir="${HOME}/.local/bin"
     local agy_bin="${bin_dir}/agy"
     local url="${AGY_INSTALLER_URL:-https://antigravity.google/cli/install.sh}"
-    local install_timeout=600 download_timeout=60
+    # Installer deadline: SIGTERM at install_timeout, SIGKILL after kill_after.
+    # The _SETUP_AGY_* variables are a test seam only, not a user setting.
+    local install_timeout="${_SETUP_AGY_INSTALL_TIMEOUT:-600}"
+    local kill_after="${_SETUP_AGY_INSTALL_KILL_AFTER:-30}"
+    local download_timeout=60
 
     echo "Setting up Antigravity CLI..."
 
@@ -95,8 +100,14 @@ setup_agy() {
 
     echo "  - Installing Antigravity CLI..."
     local rc=0
-    timeout "$install_timeout" bash "$installer" || rc=$?
+    timeout --kill-after="$kill_after" "$install_timeout" bash "$installer" || rc=$?
     rm -f "$installer"
+    if [[ "$rc" -eq 124 ]] || [[ "$rc" -eq 137 ]]; then
+        echo "  [WARN] The Antigravity CLI installer did not finish within ${install_timeout}s" \
+            "and was stopped (exit ${rc})"
+        _agy_manual_hint
+        return 0
+    fi
     if [[ "$rc" -ne 0 ]]; then
         echo "  [WARN] The Antigravity CLI installer failed (exit ${rc})"
         _agy_manual_hint
