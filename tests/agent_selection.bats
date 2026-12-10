@@ -1,0 +1,231 @@
+#!/usr/bin/env bats
+
+# #335: agent selection. Resolver matrix (design §Data Flow 1-2), the
+# legacy/options mappers and the ai_profile consistency rule (§Data Flow 3).
+
+load 'libs/bats-support/load'
+load 'libs/bats-assert/load'
+
+SCRIPT_DIR="$(cd "$(dirname "$BATS_TEST_FILENAME")/.." && pwd)"
+SETUP_SH="${SCRIPT_DIR}/setup.sh"
+
+# Expected selection JSON per row of design §Data Flow 2.
+ROW1='{"primary":"claude","review":"none","installed":["claude"],"ai_profile":"claude-main","codex_enabled":false,"primary_display":"Claude Code","review_display":"Manual review","dual":false}'
+ROW2='{"primary":"claude","review":"codex","installed":["claude","codex"],"ai_profile":"claude-main","codex_enabled":true,"primary_display":"Claude Code","review_display":"Codex CLI","dual":false}'
+ROW3='{"primary":"claude","review":"none","installed":["claude","codex"],"ai_profile":"claude-main","codex_enabled":true,"primary_display":"Claude Code","review_display":"Manual review","dual":false}'
+ROW4='{"primary":"codex","review":"claude","installed":["claude","codex"],"ai_profile":"codex-main","codex_enabled":true,"primary_display":"Codex CLI","review_display":"Claude Code","dual":false}'
+ROW5='{"primary":"codex","review":"none","installed":["claude","codex"],"ai_profile":"codex-main","codex_enabled":true,"primary_display":"Codex CLI","review_display":"Manual review","dual":false}'
+ROW6='{"primary":"claude","review":"none","installed":["claude","codex"],"ai_profile":"dual","codex_enabled":true,"primary_display":"Claude Code + Codex CLI","review_display":"Cross-agent review","dual":true}'
+
+# _lib <function> <args...>: run an agents.sh function with common.sh loaded.
+_lib() {
+    run bash -c 'source "$1/scripts/lib/common.sh"; shift; "$@"' _ "$SCRIPT_DIR" "$@"
+}
+
+# _assert_json_equal <expected> <actual>: order-insensitive object compare.
+_assert_json_equal() {
+    local expected actual
+    expected="$(jq -cS . <<< "$1")"
+    actual="$(jq -cS . <<< "$2")"
+    if [[ "$expected" != "$actual" ]]; then
+        echo "expected: $expected" >&2
+        echo "actual:   $actual" >&2
+        return 1
+    fi
+}
+
+# _resolves_to <expected_json> <resolver args...>
+_resolves_to() {
+    local expected="$1"
+    shift
+    _lib agent_selection_resolve "$@"
+    assert_success
+    _assert_json_equal "$expected" "$output"
+}
+
+# _options_json <selection_json> [ai_profile]: project a selection into the
+# identifier keys of a profile/scaffold_options object.
+_options_json() {
+    jq -c '{ai_profile, primary_agent_id: .primary, review_agent_id: .review,
+        installed_agents: .installed}' <<< "$1"
+}
+
+@test "row 1: no flags, --ai-profile claude-main, --primary claude, --reviewer none" {
+    _resolves_to "$ROW1"
+    _resolves_to "$ROW1" --ai-profile claude-main
+    _resolves_to "$ROW1" --primary claude
+    _resolves_to "$ROW1" --reviewer none
+    _resolves_to "$ROW1" --primary claude --reviewer none
+}
+
+@test "row 2: --codex and its equivalents" {
+    _resolves_to "$ROW2" --install codex
+    _resolves_to "$ROW2" --ai-profile claude-main --install codex
+    _resolves_to "$ROW2" --primary claude --reviewer codex
+    _resolves_to "$ROW2" --reviewer codex
+    _resolves_to "$ROW2" --ai-profile claude-main --reviewer codex
+}
+
+@test "row 3: --codex --reviewer none" {
+    _resolves_to "$ROW3" --install codex --reviewer none
+}
+
+@test "row 4: --ai-profile codex-main and its equivalents" {
+    _resolves_to "$ROW4" --ai-profile codex-main
+    _resolves_to "$ROW4" --ai-profile codex-main --install codex
+    _resolves_to "$ROW4" --primary codex
+    _resolves_to "$ROW4" --primary codex --reviewer claude
+    _resolves_to "$ROW4" --primary codex --install codex
+}
+
+@test "row 5: --primary codex --reviewer none" {
+    _resolves_to "$ROW5" --primary codex --reviewer none
+}
+
+@test "row 6: --ai-profile dual with or without --codex" {
+    _resolves_to "$ROW6" --ai-profile dual
+    _resolves_to "$ROW6" --ai-profile dual --install codex
+}
+
+@test "resolver errors use the documented texts" {
+    _lib agent_selection_resolve --primary none
+    assert_failure
+    assert_output --partial "Unknown agent 'none' for --primary (valid: claude, codex)"
+    _lib agent_selection_resolve --primary agy
+    assert_failure
+    assert_output --partial "Unknown agent 'agy' for --primary (valid: claude, codex)"
+    _lib agent_selection_resolve --reviewer bogus
+    assert_failure
+    assert_output --partial "Unknown agent 'bogus' for --reviewer (valid: claude, codex, none)"
+    _lib agent_selection_resolve --primary claude --reviewer claude
+    assert_failure
+    assert_output --partial "--primary and --reviewer name the same agent 'claude'; choose a different reviewer or --reviewer none"
+    _lib agent_selection_resolve --primary codex --reviewer codex
+    assert_failure
+    assert_output --partial "name the same agent 'codex'"
+    _lib agent_selection_resolve --ai-profile codex-main --reviewer none
+    assert_failure
+    assert_output --partial "--ai-profile codex-main implies primary 'codex' and reviewer 'claude'; remove --primary/--reviewer or make them agree"
+    _lib agent_selection_resolve --ai-profile codex-main --primary claude
+    assert_failure
+    assert_output --partial "--ai-profile codex-main implies primary 'codex'"
+    _lib agent_selection_resolve --ai-profile claude-main --primary codex
+    assert_failure
+    assert_output --partial "--ai-profile claude-main implies primary 'claude' and reviewer 'codex'"
+    _lib agent_selection_resolve --ai-profile dual --primary claude
+    assert_failure
+    assert_output --partial "dual is a legacy profile and cannot be combined with --primary/--reviewer"
+    _lib agent_selection_resolve --ai-profile dual --reviewer none
+    assert_failure
+    assert_output --partial "dual is a legacy profile"
+    _lib agent_selection_resolve --ai-profile solo
+    assert_failure
+    assert_output --partial "Unknown --ai-profile 'solo' (expected: claude-main, codex-main, dual)"
+}
+
+@test "default reviewer: first installed agent in definition order other than the primary" {
+    _lib agent_selection_resolve --primary claude --install codex
+    assert_success
+    [[ "$(jq -r .review <<< "$output")" == codex ]]
+    _lib agent_selection_resolve --primary codex
+    assert_success
+    [[ "$(jq -r .review <<< "$output")" == claude ]]
+    _lib agent_selection_resolve
+    assert_success
+    [[ "$(jq -r .review <<< "$output")" == none ]]
+}
+
+@test "from_legacy reproduces the pre-#335 mapping" {
+    _lib agent_selection_from_legacy claude-main false
+    _assert_json_equal "$ROW1" "$output"
+    _lib agent_selection_from_legacy claude-main true
+    _assert_json_equal "$ROW2" "$output"
+    _lib agent_selection_from_legacy codex-main false
+    _assert_json_equal "$ROW4" "$output"
+    _lib agent_selection_from_legacy codex-main true
+    _assert_json_equal "$ROW4" "$output"
+    _lib agent_selection_from_legacy dual false
+    _assert_json_equal "$ROW6" "$output"
+    _lib agent_selection_from_legacy unknown-profile false
+    _assert_json_equal "$ROW1" "$output"
+}
+
+@test "from_options: every row round-trips from its projected identifier keys" {
+    local row
+    for row in "$ROW1" "$ROW2" "$ROW3" "$ROW4" "$ROW5" "$ROW6"; do
+        _lib agent_selection_from_options "$(_options_json "$row")"
+        assert_success
+        _assert_json_equal "$row" "$output"
+    done
+}
+
+@test "from_options: rows 3 and 6 carry equal ids and differ only by ai_profile" {
+    local ids='"primary_agent_id":"claude","review_agent_id":"none","installed_agents":["claude","codex"]'
+    _lib agent_selection_from_options "{\"ai_profile\":\"dual\",$ids}"
+    assert_success
+    _assert_json_equal "$ROW6" "$output"
+    _lib agent_selection_from_options "{\"ai_profile\":\"claude-main\",$ids}"
+    assert_success
+    _assert_json_equal "$ROW3" "$output"
+}
+
+@test "from_options: legacy shapes use the legacy keys and the codex evidence" {
+    _lib agent_selection_from_options '{"ai_profile":"claude-main","codex_enabled":true}'
+    _assert_json_equal "$ROW2" "$output"
+    _lib agent_selection_from_options '{"ai_profile":"claude-main","primary_agent":"Claude Code"}' true
+    _assert_json_equal "$ROW2" "$output"
+    _lib agent_selection_from_options '{"ai_profile":"claude-main"}' false
+    _assert_json_equal "$ROW1" "$output"
+    _lib agent_selection_from_options '{"ai_profile":"codex-main","codex_enabled":false}'
+    _assert_json_equal "$ROW4" "$output"
+    _lib agent_selection_from_options '{"ai_profile":"dual"}'
+    _assert_json_equal "$ROW6" "$output"
+    _lib agent_selection_from_options '{}'
+    _assert_json_equal "$ROW1" "$output"
+}
+
+@test "from_options: unrendered placeholders count as absent" {
+    _lib agent_selection_from_options '{"ai_profile":"{{AI_PROFILE}}","primary_agent_id":"{{AI_PRIMARY_AGENT_ID}}","review_agent_id":"{{AI_REVIEW_AGENT_ID}}","installed_agents":["{{AI_INSTALLED_AGENTS}}"]}' false
+    assert_success
+    _assert_json_equal "$ROW1" "$output"
+}
+
+@test "from_options: invalid identifier keys return 1" {
+    local bad
+    for bad in \
+        '{"primary_agent_id":"agy","review_agent_id":"none","installed_agents":["claude"]}' \
+        '{"primary_agent_id":"claude","review_agent_id":"none","installed_agents":"claude"}' \
+        '{"primary_agent_id":"claude","review_agent_id":"none","installed_agents":["claude","claude"]}' \
+        '{"primary_agent_id":"codex","review_agent_id":"codex","installed_agents":["claude","codex"]}' \
+        '{"primary_agent_id":"codex","review_agent_id":"none","installed_agents":["claude"]}' \
+        '{"primary_agent_id":"codex","review_agent_id":"none","installed_agents":["codex"]}' \
+        '{"primary_agent_id":"claude"}' \
+        '{"primary_agent_id":"claude","review_agent_id":"none"}' \
+        '[]'; do
+        _lib agent_selection_from_options "$bad"
+        assert_failure
+    done
+}
+
+@test "from_options: ai_profile consistency" {
+    # dual with row-2 or row-4 ids
+    _lib agent_selection_from_options '{"ai_profile":"dual","primary_agent_id":"claude","review_agent_id":"codex","installed_agents":["claude","codex"]}'
+    assert_failure
+    _lib agent_selection_from_options '{"ai_profile":"dual","primary_agent_id":"codex","review_agent_id":"claude","installed_agents":["claude","codex"]}'
+    assert_failure
+    # codex-main with primary claude, claude-main with primary codex
+    _lib agent_selection_from_options '{"ai_profile":"codex-main","primary_agent_id":"claude","review_agent_id":"none","installed_agents":["claude"]}'
+    assert_failure
+    _lib agent_selection_from_options '{"ai_profile":"claude-main","primary_agent_id":"codex","review_agent_id":"claude","installed_agents":["claude","codex"]}'
+    assert_failure
+    # absent ai_profile derives the projection
+    _lib agent_selection_from_options '{"primary_agent_id":"codex","review_agent_id":"none","installed_agents":["claude","codex"]}'
+    assert_success
+    _assert_json_equal "$ROW5" "$output"
+}
+
+@test "from_options: identifier keys win over codex_enabled and display strings" {
+    _lib agent_selection_from_options '{"ai_profile":"claude-main","codex_enabled":false,"review_agent":"Codex CLI","primary_agent_id":"claude","review_agent_id":"none","installed_agents":["claude","codex"]}'
+    assert_success
+    _assert_json_equal "$ROW3" "$output"
+}
