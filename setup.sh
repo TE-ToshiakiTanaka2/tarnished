@@ -587,8 +587,8 @@ load_plugin() {
 }
 
 # Load selected plugins in correct order. In add-module mode (#263) we skip
-# the plugins that own the shared root assets (core, claude, codex,
-# github-actions) — those were already installed during the original
+# the plugins that own the shared root assets (core, claude, the optional
+# agents, github-actions) — those were already installed during the original
 # `setup.sh --monorepo` run, and re-running their plugin_copy hooks would
 # overwrite user customizations and language-toolchain marker blocks.
 load_selected_plugins() {
@@ -639,7 +639,7 @@ load_selected_plugins() {
     fi
 
     # 5. Optional agent plugins (#335), in definition order, for every
-    #    installed optional agent (today: codex) — skipped in add-module mode
+    #    installed optional agent (codex, agy) — skipped in add-module mode
     if [[ "$skip_root_plugins" != true ]]; then
         local agent_id agent_path
         while IFS= read -r agent_id; do
