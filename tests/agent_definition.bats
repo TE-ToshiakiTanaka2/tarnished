@@ -170,3 +170,32 @@ _definition_block() {
         done < <(agent_optional_ids)' _ "$SCRIPT_DIR"
     assert_success
 }
+# --- Role-rule parity (FR-6, design §Data Flow 7) -----------------------------
+
+_role_rule_span() {
+    sed -n '/^<!-- role-rule:start -->$/,/^<!-- role-rule:end -->$/p' "$1"
+}
+
+@test "the canonical role rule is byte-identical in its verbatim homes" {
+    local reference file
+    reference="$(_role_rule_span "${SCRIPT_DIR}/templates/codex/AGENTS.md")"
+    [[ -n "$reference" ]]
+    for file in templates/codex/.agents/skills/flow/references/execution.md \
+        templates/agent-workflows/.tarnished/workflows/README.md; do
+        if [[ "$(_role_rule_span "${SCRIPT_DIR}/$file")" != "$reference" ]]; then
+            echo "role rule differs in $file" >&2
+            return 1
+        fi
+    done
+}
+
+@test "every reviewer-table id in review/SKILL.md is a known agent" {
+    local skill="${SCRIPT_DIR}/templates/claude/.claude/skills/review/SKILL.md" ids
+    ids="$(sed -n '/^### Phase 2: Resolve the Reviewer$/,/^### Phase 3A/p' "$skill" |
+        sed -n 's/^| `\([a-z][a-z0-9-]*\)` |.*/\1/p')"
+    [[ -n "$ids" ]]
+    run bash -c 'source "$1/scripts/lib/common.sh"; shift
+        for id in "$@"; do agent_is_known "$id" || { echo "unknown reviewer $id"; exit 1; }; done' \
+        _ "$SCRIPT_DIR" $ids
+    assert_success
+}

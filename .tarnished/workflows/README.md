@@ -10,15 +10,30 @@ The lifecycle is expressed at three altitude levels. Each level has a distinct j
 | --- | --- | --- |
 | **Contract** | `.tarnished/workflows/{issue,design,implement,review,pr,flow}.md` | Agent-neutral inputs/procedure/outputs per stage. Tool-specific entrypoints must preserve these semantics. |
 | **Operational spec** | `.claude/skills/*/SKILL.md` | The detailed, executable procedure (phases, branch/commit/PR contracts, artifact destinations, reporting contracts). This is where behavior is authored. |
-| **Codex projection** | `.agents/skills/*/SKILL.md` | Thin pointers that read the contract and the operational spec, translating Claude-specific tool references for Codex. |
+| **.agents projection** | `.agents/skills/*/SKILL.md` | Thin pointers that read the contract and the operational spec, translating Claude-specific tool references for every agent that loads `.agents/skills` (per-agent details in `flow/references/execution-<id>.md`). |
 
-Detailed sub-step behavior lives in the erd command docs. `.claude/commands/erd/*` is the authored copy; `.tarnished/workflows/erd/*` is a byte-identical projection for Codex-facing instructions (generated at scaffold time and kept current by `refresh-assets.sh` for projects using the current default catalog or explicit equivalent mappings; existing projects can migrate safely with the current checkout’s `setup.sh --refresh`).
+Detailed sub-step behavior lives in the erd command docs. `.claude/commands/erd/*` is the authored copy; `.tarnished/workflows/erd/*` is a byte-identical projection for agents that cannot execute Claude slash commands (generated at scaffold time and kept current by `refresh-assets.sh` for projects using the current default catalog or explicit equivalent mappings; existing projects can migrate safely with the current checkout’s `setup.sh --refresh`).
 
 When editing any level, keep the others aligned in the same commit. Upstream tarnished enforces byte-identity of its own mirrored template trees in CI; a scaffolded project carries no equivalent check, so alignment here is the author's responsibility.
 
 ## Agent Profile
 
 Read the current profile, primary agent, review agent and role overrides from `.tarnished/agent-profile.json`. That project-owned configuration is authoritative; these centrally refreshed contracts do not embed scaffold-time selections.
+
+## Which role you hold
+
+Every agent reading these contracts works out its own role from the profile with the rule below. It is carried verbatim, between the same markers, by `.agents/skills/flow/references/execution.md` and the root `AGENTS.md`.
+
+<!-- role-rule:start -->
+**Which role you hold.** Your agent id is the name of your CLI command (`claude`, `codex`, …). Read `.tarnished/agent-profile.json`, then apply the first rule that matches:
+
+1. `ai_profile` is `dual`: you are the primary agent, whichever installed agent you are. The session the user is driving runs the lifecycle, and its review comes from a different agent or a fresh context. Check this before the identifier keys.
+2. `primary_agent_id` is present and rendered: you are the primary agent if it equals your id. You are the configured review agent if `review_agent_id` equals your id.
+3. Otherwise, for a profile written before identifier keys existed, map `primary_agent` and `review_agent` through the legacy table, then apply rule 2 to the result. The legacy table maps `Claude Code` to `claude` and `Codex CLI` to `codex`. `Claude Code + Codex CLI` means rule 1. `Manual review` and `Cross-agent review` mean no configured review agent.
+4. Otherwise (the profile is absent or unreadable, or its values are still unrendered `{{…}}` placeholders), the binding is unknown. Act as the primary agent for what the user asks.
+
+The primary agent drives the full lifecycle. Every other agent, whether the configured review agent or an installed agent without a role, focuses on independent review. It does not take over implementation unless the primary agent or the user explicitly asks it to apply fixes. In every case the user's requested scope comes first.
+<!-- role-rule:end -->
 
 ## Roles
 
@@ -47,7 +62,7 @@ The orchestrator handles user decisions. `designer` and `executor` resolve routi
 
 Delegation requires a primary agent that can run subagents. Where it cannot, every stage runs inline under the primary agent and the report says so; the procedure is unchanged, and what is lost is the model separation between roles.
 
-The routing table, the model binding per role, and the blocked-result contract are specified in `.claude/skills/_shared/delegation/SKILL.md`. Where this contract and the skills disagree, the skills are authoritative: Claude assets, applicable Codex skills and these contracts share the refresh distribution. Older catalogs and preserved conflicts can still leave a contract stale.
+The routing table, the model binding per role, and the blocked-result contract are specified in `.claude/skills/_shared/delegation/SKILL.md`. Where this contract and the skills disagree, the skills are authoritative: Claude assets, applicable `.agents` skills and these contracts share the refresh distribution. Older catalogs and preserved conflicts can still leave a contract stale.
 
 ## Lifecycle
 

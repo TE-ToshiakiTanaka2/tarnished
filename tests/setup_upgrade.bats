@@ -377,7 +377,7 @@ seed_tarnished_scaffold() {
     bootstrap_and_commit
 
     # Pre-condition: the seeded tree is fully rendered.
-    ! grep -rq '{{' .tarnished/
+    ! grep -rq '{{[A-Z_]*}}' .tarnished/
     local before
     before=$(sha256sum .tarnished/agent-profile.json)
 
@@ -389,7 +389,7 @@ seed_tarnished_scaffold() {
     grep -rq "stale marker" .tarnished/backups
 
     # The whole point: no placeholder token survives the upgrade.
-    run grep -rl '{{' .tarnished/workflows .tarnished/agent-profile.json
+    run grep -rl '{{[A-Z_]*}}' .tarnished/workflows .tarnished/agent-profile.json
     [[ "$status" -ne 0 ]]
 
     # Profile choices remain project-owned.
@@ -427,7 +427,7 @@ seed_tarnished_scaffold() {
     manifest_after=$(jq -S -r '.files' .tarnished-manifest.json | sha256sum | cut -d' ' -f1)
     [[ "$readme_before" == "$readme_after" ]]
     [[ "$manifest_before" == "$manifest_after" ]]
-    ! grep -rq '{{' .tarnished/
+    ! grep -rq '{{[A-Z_]*}}' .tarnished/
 }
 
 @test "#308: --upgrade with a service plugin does not stage a deleted overlay" {
@@ -476,7 +476,7 @@ YML
     [[ "$output" == "0" ]]
     # Rejected, so the render falls back to the directory basename.
     ! grep -rq 'evil|w' .tarnished/
-    ! grep -rq '{{' .tarnished/
+    ! grep -rq '{{[A-Z_]*}}' .tarnished/
 }
 
 @test "#316 legacy arbitrary work and unknown obsolete helper survive prune" {

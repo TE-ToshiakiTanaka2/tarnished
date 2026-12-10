@@ -51,7 +51,7 @@ A non-null `roles.<role>.model` is specific to the vendor of the actual dispatch
 | `orchestrator` | `.claude/settings.json :: model` | `claude-fable-5-2` | `.claude/settings.json :: effortLevel` | `high` |
 | `designer` | `.claude/agents/designer.md` frontmatter `model:` | `claude-opus-5-5[1m]` | `.claude/agents/designer.md` frontmatter `effort:` | `high` |
 | `executor` | `.claude/agents/executor.md` frontmatter `model:` | `claude-opus-5-5` | `.claude/agents/executor.md` frontmatter `effort:` | `medium` |
-| `external-reviewer` | `.codex/config.toml :: model` | reviewer-owned | `.codex/config.toml :: model_reasoning_effort` | reviewer-owned |
+| `external-reviewer` | the selected reviewer row's source in `.claude/skills/review/SKILL.md` (Codex: `.codex/config.toml :: model`) | reviewer-owned | the selected row's source (Codex: `.codex/config.toml :: model_reasoning_effort`) | reviewer-owned |
 
 The orchestrator is the session rather than a subagent, so no frontmatter channel reaches it; `.claude/settings.json` is its only channel — `model`, read once at session start, and the top-level `effortLevel` (`low`, `medium`, `high` or `xhigh`; `max` is not accepted there). A per-model `modelSettings.<model-id>.effortLevel` entry, which `/effort` writes, takes precedence over the top-level key, so a developer's own `/effort` choice wins over the shipped default.
 
@@ -82,7 +82,7 @@ Bindings live in `.tarnished/agent-profile.json`:
 
 `external-reviewer` carries no `model` key: its model and reasoning effort come from the reviewer CLI's own config, which is their single source.
 
-- `"primary"` and `"review"` are indirections to the sibling `primary_agent` / `review_agent` fields.
+- `"primary"` and `"review"` are indirections resolved through the role rule in `.tarnished/workflows/README.md` ("Which role you hold"), in this order: in a `dual` profile, `"primary"` is the active dispatcher — the agent running the session — and the dual model rule above applies; otherwise `"primary"` / `"review"` resolve to `primary_agent_id` / `review_agent_id` when present and rendered (`"none"` means no configured reviewer); otherwise to the sibling `primary_agent` / `review_agent` display strings through the legacy table (`Claude Code` → `claude`, `Codex CLI` → `codex`, `Manual review` / `Cross-agent review` → no configured reviewer).
 - This file is not refresh-managed, so a downstream edit survives every container start.
 
 **Resolution and fallback** — apply this in every consumer:
@@ -92,6 +92,9 @@ Bindings live in `.tarnished/agent-profile.json`:
 | `roles` key absent (project predates it) | Bind every role to the primary agent; `external-reviewer` to `review_agent` |
 | `roles` present but a role this policy names is **missing** from it | Bind that role as if `roles` were absent — to the primary agent, or to `review_agent` for `external-reviewer`. Resolve per role, never all-or-nothing |
 | A value still contains an unrendered `{{...}}` token | Treat as absent |
+| `ai_profile` is `dual` | `"primary"` binds to the active dispatcher (whichever installed agent runs the session); `"review"` binds to no configured reviewer, so the reviewer resolves by availability. Check this before the identifier keys |
+| `primary_agent_id` / `review_agent_id` present and rendered | Bind `"primary"` / `"review"` to those ids (`review_agent_id: "none"` = no configured reviewer). Identifier keys win over the display strings |
+| Identifier keys absent (profile predates them) | Map the `primary_agent` / `review_agent` display strings through the legacy table |
 | Unknown role key present (e.g. a retired `advisor` entry) | Ignore it; do not error |
 
 The missing-key row is not hypothetical: a project scaffolded before `designer` existed carries a `roles` map with `advisor` and no `designer`, so an all-or-nothing fallback keyed on the *object* would leave `designer` unresolved while the map itself is present. Resolution is per role for that reason.
