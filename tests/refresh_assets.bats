@@ -1223,3 +1223,156 @@ MOCK
     assert_success
     [[ ! -e "$PROJECT/.claude/skills/$rel" ]]
 }
+
+# --- #335 capability gating ---------------------------------------------------
+
+# Add the Codex settings and shared-skills rows to the project catalog.
+_agent_catalog() {
+    mkdir -p "$UPSTREAM_WORK/templates/codex/.agents/skills" "$UPSTREAM_WORK/templates/codex/.codex"
+    echo shared > "$UPSTREAM_WORK/templates/codex/.agents/skills/flow.md"
+    echo 'model = "upstream"' > "$UPSTREAM_WORK/templates/codex/.codex/config.toml"
+    commit_upstream
+    jq '.managed_paths += [
+        {src:"templates/codex/.agents/skills",dst:".agents/skills",overlay:".agents/skills.local"},
+        {src:"templates/codex/.codex/config.toml",dst:".codex/config.toml",overlay:null}]' \
+        "$PROJECT/.tarnished/refresh.json" > "$SCRATCH/config"
+    cp "$SCRATCH/config" "$PROJECT/.tarnished/refresh.json"
+}
+
+# _gate_case <profile_json|absent> <evidence: none|manifest|config|agents> <expect C S>
+_gate_case() {
+    local profile="$1" evidence="$2" expect_codex="$3" expect_shared="$4"
+    rm -rf "$PROJECT/.codex" "$PROJECT/.agents" "$PROJECT/.tarnished/refresh-state.json" \
+        "$PROJECT/.tarnished/backups" "$PROJECT/.tarnished-manifest.json" \
+        "$PROJECT/.tarnished/agent-profile.json"
+    [[ "$profile" == absent ]] || printf '%s\n' "$profile" > "$PROJECT/.tarnished/agent-profile.json"
+    case "$evidence" in
+        manifest)
+            jq -n '{manifest_version:2, scaffold_options:{ai_profile:"claude-main", codex_enabled:true}, files:{}}' \
+                > "$PROJECT/.tarnished-manifest.json" ;;
+        config) mkdir -p "$PROJECT/.codex"; echo 'model = "mine"' > "$PROJECT/.codex/config.toml" ;;
+        agents) mkdir -p "$PROJECT/.agents/skills" ;;
+    esac
+    run local_refresh
+    assert_success
+    local got_codex=no got_shared=no
+    [[ "$(cat "$PROJECT/.codex/config.toml" 2>/dev/null)" == 'model = "upstream"' ]] && got_codex=yes
+    [[ -f "$PROJECT/.agents/skills/flow.md" ]] && got_shared=yes
+    if [[ "$got_codex $got_shared" != "$expect_codex $expect_shared" ]]; then
+        echo "profile=$profile evidence=$evidence: expected $expect_codex $expect_shared, got $got_codex $got_shared" >&2
+        return 1
+    fi
+}
+
+@test "#335 refresh gating matrix: profile shape x evidence" {
+    _agent_catalog
+    local legacy='{"ai_profile":"claude-main","primary_agent":"Claude Code","review_agent":"Manual review"}'
+    local row1='{"ai_profile":"claude-main","primary_agent_id":"claude","review_agent_id":"none","installed_agents":["claude"]}'
+    local row3='{"ai_profile":"claude-main","primary_agent_id":"claude","review_agent_id":"none","installed_agents":["claude","codex"]}'
+    local unrendered
+    unrendered="$(cat "${REPO_ROOT}/templates/agent-workflows/.tarnished/agent-profile.json")"
+    local invalid='{"ai_profile":"claude-main","primary_agent_id":"claude","review_agent_id":"none","installed_agents":"claude"}'
+    local unknown='{"ai_profile":"claude-main","primary_agent_id":"claude","review_agent_id":"none","installed_agents":["claude","agy"]}'
+
+    local p
+    for p in absent "$legacy" "$unrendered" "$invalid"; do
+        _gate_case "$p" none no no
+        _gate_case "$p" manifest yes yes
+        _gate_case "$p" config yes yes
+        _gate_case "$p" agents yes yes
+    done
+    for p in "$row1" "$unknown"; do
+        _gate_case "$p" none no no
+        _gate_case "$p" manifest yes yes
+        _gate_case "$p" config yes yes
+        # .agents/skills no longer implies Codex once the profile has ids
+        _gate_case "$p" agents no yes
+    done
+    for evidence in none manifest config agents; do
+        _gate_case "$row3" "$evidence" yes yes
+    done
+}
+
+@test "#335 refresh keeps the invalid-profile warning text and never exits nonzero" {
+    _agent_catalog
+    echo '{"ai_profile":"claude-main","installed_agents":"codex"}' > "$PROJECT/.tarnished/agent-profile.json"
+    run local_refresh
+    assert_success
+    assert_output --partial 'invalid agent profile; preserving installed capabilities; repair profile when convenient'
+    echo '{"ai_profile":"dual","primary_agent_id":"claude","review_agent_id":"none","installed_agents":["claude","codex"]}' \
+        > "$PROJECT/.tarnished/agent-profile.json"
+    run local_refresh
+    assert_success
+    refute_output --partial 'invalid agent profile'
+    assert_equal "$(cat "$PROJECT/.agents/skills/flow.md")" shared
+}
+
+@test "#335 the pre-#335 updater fixture is the hash recorded in refresh-legacy.json" {
+    local fixture="${REPO_ROOT}/tests/fixtures/refresh-assets.pre-335.sh" hash
+    hash="sha256:$(sha256sum "$fixture" | cut -d' ' -f1)"
+    run jq -e --arg h "$hash" \
+        '.helper_hashes | any(.commit == "0860b09decdf69c80dcf4cc4487be7a1e160fc18" and .sha256 == $h)' \
+        "${REPO_ROOT}/scripts/lib/refresh-legacy.json"
+    assert_success
+}
+
+@test "#335 the pre-#335 updater accepts new-shape profiles for every selection row" {
+    _agent_catalog
+    local fixture="${REPO_ROOT}/tests/fixtures/refresh-assets.pre-335.sh" spec profile codex updater
+    for spec in \
+        'claude-main|claude|none|["claude"]|no' \
+        'claude-main|claude|codex|["claude","codex"]|yes' \
+        'claude-main|claude|none|["claude","codex"]|yes' \
+        'codex-main|codex|claude|["claude","codex"]|yes' \
+        'codex-main|codex|none|["claude","codex"]|yes' \
+        'dual|claude|none|["claude","codex"]|yes'; do
+        IFS='|' read -r ap primary review installed codex <<< "$spec"
+        profile="$(jq -cn --arg a "$ap" --arg p "$primary" --arg r "$review" --argjson i "$installed" \
+            '{ai_profile:$a, primary_agent_id:$p, review_agent_id:$r, installed_agents:$i}')"
+        for updater in "$fixture" "$SCRIPT"; do
+            cp "$updater" "$SUT"
+            # A scaffold of a row that installs Codex ships .codex/config.toml.
+            if [[ "$codex" == yes ]]; then
+                _gate_case "$profile" config yes yes
+            else
+                _gate_case "$profile" none no no
+            fi
+            refute_output --partial 'invalid agent profile'
+        done
+    done
+}
+
+# The profile is the only evidence in these cases: _gate_case "none" leaves no
+# manifest, no .codex/config.toml and no .agents/skills on disk.
+@test "#335 malformed identifier fields keep the profile's other evidence (field by field)" {
+    _agent_catalog
+    local p
+    for p in '{"ai_profile":"codex-main","installed_agents":"codex"}' \
+        '{"ai_profile":"dual","primary_agent_id":5}' \
+        '{"ai_profile":"claude-main","primary_agent_id":"claude","review_agent_id":"codex","installed_agents":5}' \
+        '{"ai_profile":"claude-main","primary_agent_id":"codex","installed_agents":5}'; do
+        _gate_case "$p" none yes yes
+        assert_output --partial 'invalid agent profile; preserving installed capabilities; repair profile when convenient'
+        [[ "$(grep -c 'invalid agent profile' <<< "$output")" -eq 1 ]]
+    done
+}
+
+@test "#335 a malformed identifier field naming no agent does not enable Codex" {
+    _agent_catalog
+    _gate_case '{"ai_profile":"claude-main","installed_agents":"claude"}' none no no
+    assert_output --partial 'invalid agent profile; preserving installed capabilities; repair profile when convenient'
+    # Not an object / non-legacy ai_profile: unchanged from pre-#335.
+    _gate_case '["codex"]' none no no
+    assert_output --partial 'invalid agent profile'
+    _gate_case '{"ai_profile":"codex-max","primary_agent_id":"codex"}' none no no
+    assert_output --partial 'invalid agent profile'
+}
+
+@test "#335 a malformed identifier field keeps the .agents/skills legacy rule" {
+    _agent_catalog
+    _gate_case '{"ai_profile":"claude-main","primary_agent_id":"claude","review_agent_id":"none","installed_agents":"claude"}' agents yes yes
+    assert_output --partial 'invalid agent profile'
+    # Well-formed rendered ids: .agents/skills alone no longer implies Codex.
+    _gate_case '{"ai_profile":"claude-main","primary_agent_id":"claude","review_agent_id":"none","installed_agents":["claude"]}' agents no yes
+    refute_output --partial 'invalid agent profile'
+}

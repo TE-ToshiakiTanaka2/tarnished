@@ -127,6 +127,15 @@ AI_PROFILE="claude-main"
 AI_PROFILE_SET=false
 AI_PRIMARY_AGENT="Claude Code"
 AI_REVIEW_AGENT="Manual review"
+# Agent selection (#335). Raw CLI inputs (empty = unspecified) ...
+AI_PRIMARY_REQUESTED=""
+AI_REVIEW_REQUESTED=""
+declare -a AI_INSTALL_REQUESTED=()
+# ... and the resolved selection, written only by apply_agent_selection
+# together with the legacy projections above.
+AI_PRIMARY_ID="claude"
+AI_REVIEW_ID="none"
+declare -a AI_INSTALLED_AGENTS=("claude")
 # Set by run_upgrade; read by stage_render_placeholders. The scaffold-path
 # TARGET_DIR is never assigned in upgrade mode.
 UPGRADE_TARGET_DIR=""
@@ -164,6 +173,26 @@ declare -a CORE_PLUGINS=("core" "agent-workflows" "claude")
 # Help Function
 # =============================================================================
 
+# Print the "Available Agents" help section from the agent definition (#335):
+# every agent with its display name, then the generated install flag of each
+# optional agent.
+show_help_agents() {
+    local id
+    echo "Available Agents:"
+    while IFS= read -r id; do
+        if [[ "$(agent_field "$id" install)" == "always" ]]; then
+            printf '    %-19s %s (always installed)\n' "$id" "$(agent_field "$id" display)"
+        else
+            printf '    %-19s %s\n' "$id" "$(agent_field "$id" display)"
+        fi
+    done < <(agent_ids)
+    while IFS= read -r id; do
+        printf '    %-19s Install %s (optional agent; no role by itself)\n' \
+            "--${id}" "$(agent_field "$id" display)"
+    done < <(agent_optional_ids)
+    echo ""
+}
+
 show_help() {
     cat << 'EOF'
 Devcontainer Boilerplate Setup Script
@@ -183,8 +212,9 @@ Install contract of the generated devcontainer (no devcontainer features):
       'mise install' or rebuild the container.
     - OS packages (git, gh, database clients, TeX Live) are installed by
       docker/Dockerfile.dev.
-    - Claude Code and Codex CLI are installed by .devcontainer/scripts/setup_*.sh
-      (run from post.sh); Claude Code plugins are declared in .claude/settings.json.
+    - Agent CLIs (Claude Code and each installed optional agent) are installed by
+      .devcontainer/scripts/setup_*.sh (run from post.sh); Claude Code plugins
+      are declared in .claude/settings.json.
 
 Options:
     -h, --help          Show this help message
@@ -197,12 +227,24 @@ Options:
                         Define a monorepo module. Repeatable. Implies --monorepo. (#263)
     --add-module <name> Add a single module to an existing monorepo. Pair with --lang.
                         Auto-detected when CWD already contains modules.json. (#263)
-    --codex             Include OpenAI Codex CLI integration (code review)
+    --<agent>           Install an optional agent without a role (see Available
+                        Agents; e.g. --codex)
+    --primary <agent>   Primary agent (see Available Agents; default: claude).
+                        Implies the agent is installed.
+    --reviewer <agent|none>
+                        External reviewer, or none for no configured reviewer
+                        (/review then resolves by availability). An agent
+                        implies installation and must differ from --primary.
+                        Default: the first other installed agent, else none.
     --zed               Add Zed editor support (customizations.zed +
                         .zed/settings.json) alongside the VS Code setup
     --ai-profile <profile>
-                        Select AI workflow profile:
-                        claude-main (default), codex-main, or dual
+                        Legacy AI workflow profile; --primary/--reviewer may
+                        only restate it, and dual excludes both:
+                          claude-main (default)  = --primary claude
+                          codex-main             = --primary codex
+                          dual                   = Claude Code + Codex CLI,
+                                                   cross-agent review
     --postgresql        Include PostgreSQL database service
     --mysql             Include MySQL database service
     --redis             Include Redis cache/broker service
@@ -251,6 +293,9 @@ Available Services:
     redis               Redis 7 cache/broker with redis-cli client
     celery              Celery Worker + Beat task queue (requires Python + Redis)
 
+EOF
+    show_help_agents
+    cat << 'EOF'
 Examples:
     # Single-project mode (default)
     ./setup.sh                              # Interactive mode
@@ -265,8 +310,11 @@ Examples:
     ./setup.sh --lang go --github-actions   # Go with GitHub Project integration
     ./setup.sh --lang godot                 # Godot 4 (GDScript + C#), headless
     GODOT_GUI=true ./setup.sh --lang godot -y   # WSL2: also run the Godot editor GUI
-    ./setup.sh --ai-profile codex-main      # Codex primary + Claude reviewer
+    ./setup.sh --primary codex              # Codex primary + Claude Code reviewer
     ./setup.sh --codex                      # Claude primary + Codex reviewer
+    ./setup.sh --primary claude --reviewer none
+                                            # Claude only, no configured reviewer
+    ./setup.sh --codex --reviewer none      # Install Codex CLI without a review role
     ./setup.sh --lang rust --zed            # Rust, openable in VS Code or Zed
     ./setup.sh my-project --lang rust -y    # Non-interactive mode
 
@@ -305,6 +353,7 @@ Generated Files:
     .tarnished/workflows/           # Shared agent workflow source
     .claude/                        # Claude Code projection (when installed)
     .codex/                         # Codex CLI projection (when installed)
+    .agents/skills/                 # Shared lifecycle skills (agents that read .agents)
     CLAUDE.md / AGENTS.md           # Agent-specific entrypoints
 
 Remote Execution:
@@ -584,14 +633,19 @@ load_selected_plugins() {
         load_order+=("${TEMPLATES_DIR}/claude/plugin.sh")
     fi
 
-    # 5. Codex plugin (if enabled — skipped in add-module mode)
-    if [[ "$skip_root_plugins" != true ]] && [[ "$CODEX_ENABLED" == true ]]; then
-        local codex_path="${TEMPLATES_DIR}/codex/plugin.sh"
-        if [[ -f "$codex_path" ]]; then
-            load_order+=("$codex_path")
-        else
-            print_warning "Codex plugin not found, skipping"
-        fi
+    # 5. Optional agent plugins (#335), in definition order, for every
+    #    installed optional agent (today: codex) — skipped in add-module mode
+    if [[ "$skip_root_plugins" != true ]]; then
+        local agent_id agent_path
+        while IFS= read -r agent_id; do
+            [[ " ${AI_INSTALLED_AGENTS[*]} " == *" ${agent_id} "* ]] || continue
+            agent_path="${TEMPLATES_DIR}/${agent_id}/plugin.sh"
+            if [[ -f "$agent_path" ]]; then
+                load_order+=("$agent_path")
+            else
+                print_warning "$(agent_field "$agent_id" display) plugin not found, skipping"
+            fi
+        done < <(agent_optional_ids)
     fi
 
     # 6. GitHub Actions plugins (skipped in add-module mode)
@@ -978,9 +1032,21 @@ parse_arguments() {
                 ADD_MODULE_NAME="$2"
                 shift 2
                 ;;
-            --codex)
-                CODEX_ENABLED=true
-                shift
+            --primary)
+                if [[ -z "${2:-}" ]]; then
+                    print_error "--primary requires a value (one of: $(agent_ids_text))"
+                    exit 1
+                fi
+                AI_PRIMARY_REQUESTED="$2"
+                shift 2
+                ;;
+            --reviewer)
+                if [[ -z "${2:-}" ]]; then
+                    print_error "--reviewer requires a value (one of: $(agent_ids_text "$AGENT_REVIEW_NONE"))"
+                    exit 1
+                fi
+                AI_REVIEW_REQUESTED="$2"
+                shift 2
                 ;;
             --zed)
                 ZED_ENABLED=true
@@ -988,7 +1054,7 @@ parse_arguments() {
                 ;;
             --ai-profile)
                 if [[ -z "${2:-}" ]]; then
-                    print_error "--ai-profile requires a value (claude-main, codex-main, dual)"
+                    print_error "--ai-profile requires a value ($(agent_legacy_profiles_text))"
                     exit 1
                 fi
                 AI_PROFILE="$2"
@@ -1069,6 +1135,14 @@ parse_arguments() {
                 shift
                 ;;
             -*)
+                # --<id> installs an optional agent from the agent definition
+                # (#335; today --codex). It never assigns a role by itself.
+                if [[ "$1" == --* ]] && agent_is_known "${1#--}" &&
+                    [[ "$(agent_field "${1#--}" install)" == "optional" ]]; then
+                    AI_INSTALL_REQUESTED+=("${1#--}")
+                    shift
+                    continue
+                fi
                 print_error "Unknown option: $1"
                 echo "Use --help for usage information"
                 exit 1
@@ -1092,13 +1166,9 @@ parse_arguments() {
 # (#263, #265). Documented in docs/design/shared/api-spec.md ::
 # Setup / Plugin Surface.
 validate_argument_combinations() {
-    case "$AI_PROFILE" in
-        claude-main|codex-main|dual) ;;
-        *)
-            print_error "Unknown --ai-profile '$AI_PROFILE' (expected: claude-main, codex-main, dual)"
-            exit 1
-            ;;
-    esac
+    # Agent selection (#335): unknown ids, a same-agent primary/reviewer and
+    # contradictions with --ai-profile are reported before any prompt.
+    resolve_cli_agent_selection > /dev/null
 
     if [[ "$REFRESH_MODE" == true ]]; then
         if [[ "$CREATE_MANIFEST_MODE" == true || "$UPGRADE_MODE" == true || "$IS_ADD_MODULE_MODE" == true ]] || scaffold_flags_supplied ||
@@ -1142,12 +1212,12 @@ validate_argument_combinations() {
             print_error "--create-manifest does not accept service flags (--postgresql, --mysql, --redis, --celery)"
             exit 1
         fi
-        if [[ "$CODEX_ENABLED" == true ]] || [[ "$GITHUB_ACTIONS_ENABLED" == true ]]; then
-            print_error "--create-manifest does not accept feature flags (--codex, --github-actions)"
+        if [[ "$GITHUB_ACTIONS_ENABLED" == true ]]; then
+            print_error "--create-manifest does not accept feature flags (--github-actions)"
             exit 1
         fi
-        if [[ "$AI_PROFILE_SET" == true ]]; then
-            print_error "--create-manifest does not accept --ai-profile (no scaffold work is done)"
+        if agent_selection_supplied; then
+            print_error "--create-manifest does not accept agent selection (--primary, --reviewer, --ai-profile, agent install flags); no scaffold work is done"
             exit 1
         fi
         if [[ "$SHARED_ONLY" == true ]] || [[ "$PRUNE_ENABLED" == true ]] || [[ "$FORCE" == true ]] || [[ -n "$TARGET_VERSION" ]]; then
@@ -1182,12 +1252,12 @@ validate_argument_combinations() {
             print_error "--upgrade does not accept service flags"
             exit 1
         fi
-        if [[ "$CODEX_ENABLED" == true ]] || [[ "$GITHUB_ACTIONS_ENABLED" == true ]] || [[ "$AUTO_TAG_ENABLED" == true ]]; then
-            print_error "--upgrade does not accept feature flags (--codex, --github-actions, --auto-tag)"
+        if [[ "$GITHUB_ACTIONS_ENABLED" == true ]] || [[ "$AUTO_TAG_ENABLED" == true ]]; then
+            print_error "--upgrade does not accept feature flags (--github-actions, --auto-tag)"
             exit 1
         fi
-        if [[ "$AI_PROFILE_SET" == true ]]; then
-            print_error "--upgrade does not accept --ai-profile (the manifest records it)"
+        if agent_selection_supplied; then
+            print_error "--upgrade does not accept agent selection (--primary, --reviewer, --ai-profile, agent install flags); the manifest records it"
             exit 1
         fi
         if [[ -n "$FROM_VERSION" ]]; then
@@ -1283,102 +1353,172 @@ validate_language() {
 # AI Profile Functions
 # =============================================================================
 
-# Map an AI profile to the human-facing agent display names, setting
-# AI_PRIMARY_AGENT and AI_REVIEW_AGENT. Extracted from configure_ai_profile
-# so the scaffold path and the --upgrade staging render share exactly one
-# mapping; --upgrade never runs the interactive profile prompt and so has
-# no scaffold-time globals to read.
+# Apply a selection JSON (scripts/lib/agents.sh) to every resolved global:
+# the identifier globals and their legacy projections (AI_PROFILE,
+# CODEX_ENABLED and the display strings). This is the only writer of those
+# globals, so the summary, banner, plugin loading, placeholder rendering and
+# manifest inference all see one consistent selection.
 #
-# These are display strings, not dispatchable agent identifiers. Consumers
-# that need a machine-readable binding read
-# .tarnished/agent-profile.json :: roles instead.
-#
-# Usage: derive_agent_names <ai_profile> [codex_enabled]
-derive_agent_names() {
-    local ai_profile="$1"
-    local codex_enabled="${2:-false}"
-
-    case "$ai_profile" in
-        codex-main)
-            AI_PRIMARY_AGENT="Codex CLI"
-            AI_REVIEW_AGENT="Claude Code"
-            ;;
-        dual)
-            AI_PRIMARY_AGENT="Claude Code + Codex CLI"
-            AI_REVIEW_AGENT="Cross-agent review"
-            ;;
-        *)
-            # claude-main, and anything unrecognized (validate_args rejects
-            # unknown --ai-profile values, so this is the default path).
-            AI_PRIMARY_AGENT="Claude Code"
-            if [[ "$codex_enabled" == true ]]; then
-                AI_REVIEW_AGENT="Codex CLI"
-            else
-                AI_REVIEW_AGENT="Manual review"
-            fi
-            ;;
-    esac
+# Usage: apply_agent_selection <selection_json>
+apply_agent_selection() {
+    local selection="$1" fields
+    fields=$(jq -r '[.primary, .review, .ai_profile, (.codex_enabled | tostring),
+        .primary_display, .review_display, (.installed | join(" "))] | @tsv' \
+        <<< "$selection") || return 1
+    local installed
+    IFS=$'\t' read -r AI_PRIMARY_ID AI_REVIEW_ID AI_PROFILE CODEX_ENABLED \
+        AI_PRIMARY_AGENT AI_REVIEW_AGENT installed <<< "$fields"
+    read -r -a AI_INSTALLED_AGENTS <<< "$installed"
 }
 
-configure_ai_profile() {
-    case "$AI_PROFILE" in
-        codex-main | dual)
-            CODEX_ENABLED=true
-            ;;
-    esac
-    derive_agent_names "$AI_PROFILE" "$CODEX_ENABLED"
-}
-
-# Side-effect-free variant of derive_agent_names: emits
-# "<primary>\t<review>" on stdout instead of assigning globals, so callers
-# that only need the values cannot disturb the configured profile.
+# Re-derive the selection of an existing project (design #335 §Data Flow 3).
+# Sources, first valid wins, each evaluated as one object (identifier keys
+# together with that object's ai_profile):
+#   1. <options_json> (manifest scaffold_options) when it has identifier keys
+#   2. <target_dir>/.tarnished/agent-profile.json when it has rendered ids
+#   3. the legacy keys: ai_profile from the options, else the profile, else
+#      claude-main; codex_enabled from the options, else .codex/config.toml
+# Prints the selection JSON. Warnings go to stderr (callers capture stdout).
 #
-# Usage: derive_agent_names_pair <ai_profile> [codex_enabled]
-derive_agent_names_pair() {
-    (
-        derive_agent_names "$1" "${2:-false}"
-        printf '%s\t%s' "$AI_PRIMARY_AGENT" "$AI_REVIEW_AGENT"
-    )
-}
+# Usage: agent_selection_for_target <target_dir> [<options_json>]
+agent_selection_for_target() {
+    local target_dir="$1" options_json="${2:-}"
+    [[ -n "$options_json" ]] || options_json='{}'
+    local profile_file="${target_dir}/.tarnished/agent-profile.json"
+    local profile='{}'
+    if [[ -f "$profile_file" ]] && jq -e 'type == "object"' "$profile_file" >/dev/null 2>&1; then
+        profile=$(jq -c . "$profile_file")
+    fi
+    local codex_evidence=false
+    [[ -f "${target_dir}/.codex/config.toml" ]] && codex_evidence=true
 
-prompt_ai_profile_selection() {
-    if ! check_tty_available || [[ "$AI_PROFILE_SET" == true ]]; then
-        configure_ai_profile
-        return
+    local selection
+    if [[ "$(agent_options_id_shape "$options_json")" != absent ]]; then
+        if selection=$(agent_selection_from_options "$options_json" "$codex_evidence" 2>/dev/null); then
+            printf '%s\n' "$selection"
+            return 0
+        fi
+        print_warning "manifest agent identifier keys invalid or inconsistent with ai_profile; using legacy fields" >&2
+    elif [[ "$(agent_options_id_shape "$profile")" != absent ]]; then
+        if selection=$(agent_selection_from_options "$profile" "$codex_evidence" 2>/dev/null); then
+            printf '%s\n' "$selection"
+            return 0
+        fi
+        print_warning "agent profile identifier keys invalid or inconsistent with ai_profile; using legacy profile fields" >&2
     fi
 
-    echo "" > /dev/tty
-    print_info "Select AI assistant profile:"
-    echo "  1. Claude Code primary (default)" > /dev/tty
-    echo "  2. Claude Code primary + Codex reviewer" > /dev/tty
-    echo "  3. Codex primary + Claude Code reviewer" > /dev/tty
-    echo "  4. Dual Claude/Codex workflow projection" > /dev/tty
-    echo -n "Enter selection [1]: " > /dev/tty
+    local ai_profile codex_enabled
+    ai_profile=$(jq -rn --argjson o "$options_json" --argjson p "$profile" '
+        [$o.ai_profile, $p.ai_profile] | map(strings) | first // "claude-main"')
+    codex_enabled=$(jq -rn --argjson o "$options_json" --arg e "$codex_evidence" '
+        if ($o.codex_enabled | type) == "boolean" then $o.codex_enabled else $e end')
+    agent_selection_from_legacy "$ai_profile" "$codex_enabled"
+}
 
-    local profile_response
-    IFS='' read -r profile_response < /dev/tty
+# True when any agent selection option was given on the command line
+# (--primary, --reviewer, --ai-profile, or an agent install flag).
+agent_selection_supplied() {
+    [[ -n "$AI_PRIMARY_REQUESTED" || -n "$AI_REVIEW_REQUESTED" ||
+        "$AI_PROFILE_SET" == true || ${#AI_INSTALL_REQUESTED[@]} -gt 0 ]]
+}
 
-    case "$profile_response" in
-        ""|1)
-            AI_PROFILE="claude-main"
-            ;;
-        2)
-            AI_PROFILE="claude-main"
-            CODEX_ENABLED=true
-            ;;
-        3)
-            AI_PROFILE="codex-main"
-            ;;
-        4)
-            AI_PROFILE="dual"
-            ;;
-        *)
-            print_warning "Invalid AI profile selection '$profile_response'; using claude-main"
-            AI_PROFILE="claude-main"
-            ;;
-    esac
+# Resolve the raw CLI (or prompt) inputs into a selection JSON on stdout.
+# Exits 1 with the resolver's error message on invalid or contradictory
+# input, so callers in a command substitution must add `|| exit 1`.
+#
+# Usage: resolve_cli_agent_selection
+resolve_cli_agent_selection() {
+    local -a args=()
+    local id
+    [[ -z "$AI_PRIMARY_REQUESTED" ]] || args+=(--primary "$AI_PRIMARY_REQUESTED")
+    [[ -z "$AI_REVIEW_REQUESTED" ]] || args+=(--reviewer "$AI_REVIEW_REQUESTED")
+    [[ "$AI_PROFILE_SET" != true ]] || args+=(--ai-profile "$AI_PROFILE")
+    for id in "${AI_INSTALL_REQUESTED[@]}"; do
+        args+=(--install "$id")
+    done
+    agent_selection_resolve "${args[@]}" || exit 1
+}
 
-    configure_ai_profile
+# Prompt I/O, split out so tests can drive the menus without a terminal.
+_agent_prompt_say() { echo "$@" > /dev/tty; }
+_agent_prompt_read() { local line; IFS='' read -r line < /dev/tty; printf '%s' "$line"; }
+
+# Interactive primary-then-reviewer selection built from the agent
+# definition (#335, replaces the fixed four-item profile menu). Runs only on
+# a TTY when no agent role option (--ai-profile, --primary, --reviewer) was
+# given; install flags only seed the reviewer default. Pressing Enter twice
+# keeps today's default (Claude Code primary, no external reviewer; with
+# --codex, Codex CLI reviews). The legacy dual profile is reachable through
+# --ai-profile dual only. Sets AI_PRIMARY_REQUESTED / AI_REVIEW_REQUESTED.
+prompt_agent_selection() {
+    if ! check_tty_available || [[ "$AI_PROFILE_SET" == true ]] ||
+        [[ -n "$AI_PRIMARY_REQUESTED" || -n "$AI_REVIEW_REQUESTED" ]]; then
+        return 0
+    fi
+
+    local -a ids=()
+    local id
+    while IFS= read -r id; do
+        ids+=("$id")
+    done < <(agent_ids)
+
+    _agent_prompt_say ""
+    print_info "Select primary agent:"
+    local i
+    for i in "${!ids[@]}"; do
+        local marker=""
+        [[ "$i" -eq 0 ]] && marker=" (default)"
+        _agent_prompt_say "  $((i + 1)). $(agent_field "${ids[$i]}" display)${marker}"
+    done
+    _agent_prompt_say -n "Enter selection [1]: "
+    local response primary="${ids[0]}"
+    response="$(_agent_prompt_read)"
+    if [[ -n "$response" ]]; then
+        if [[ "$response" =~ ^[0-9]+$ ]] && (( response >= 1 && response <= ${#ids[@]} )); then
+            primary="${ids[$((response - 1))]}"
+        else
+            print_warning "Invalid primary agent selection '$response'; using $(agent_field "$primary" display)"
+        fi
+    fi
+
+    # Default reviewer over {always agents} + install flags + primary.
+    local -a seed=(--primary "$primary")
+    for id in "${AI_INSTALL_REQUESTED[@]}"; do
+        seed+=(--install "$id")
+    done
+    local default_review
+    default_review=$(agent_selection_resolve "${seed[@]}" | jq -r .review) || exit 1
+
+    local -a choices=("$AGENT_REVIEW_NONE")
+    for id in "${ids[@]}"; do
+        [[ "$id" == "$primary" ]] || choices+=("$id")
+    done
+    local default_index=1
+    _agent_prompt_say ""
+    print_info "Select external reviewer:"
+    for i in "${!choices[@]}"; do
+        local label="None (no configured reviewer)" marker=""
+        [[ "${choices[$i]}" == "$AGENT_REVIEW_NONE" ]] ||
+            label="$(agent_field "${choices[$i]}" display)"
+        if [[ "${choices[$i]}" == "$default_review" ]]; then
+            marker=" (default)"
+            default_index=$((i + 1))
+        fi
+        _agent_prompt_say "  $((i + 1)). ${label}${marker}"
+    done
+    _agent_prompt_say -n "Enter selection [${default_index}]: "
+    local reviewer="$default_review"
+    response="$(_agent_prompt_read)"
+    if [[ -n "$response" ]]; then
+        if [[ "$response" =~ ^[0-9]+$ ]] && (( response >= 1 && response <= ${#choices[@]} )); then
+            reviewer="${choices[$((response - 1))]}"
+        else
+            print_warning "Invalid reviewer selection '$response'; using the default"
+        fi
+    fi
+
+    AI_PRIMARY_REQUESTED="$primary"
+    AI_REVIEW_REQUESTED="$reviewer"
 }
 
 # =============================================================================
@@ -1719,7 +1859,30 @@ infer_scaffold_options() {
         ai_profile=$(jq -r '.ai_profile // "claude-main"' "$target_dir/.tarnished/agent-profile.json" 2>/dev/null || echo "claude-main")
     fi
 
+    # Agent identifier keys (#335) are a root concern: module-scope options
+    # (single_lang set) omit them. They come from the profile when its keys
+    # are valid and consistent, otherwise from the legacy mapping of the
+    # emitted ai_profile, so the emitted keys never contradict each other.
+    local agent_keys_json='{}'
+    if [[ -z "$single_lang" ]]; then
+        local profile_json='{}' selection=""
+        if [[ -f "$target_dir/.tarnished/agent-profile.json" ]] &&
+            jq -e 'type == "object"' "$target_dir/.tarnished/agent-profile.json" >/dev/null 2>&1; then
+            profile_json=$(jq -c . "$target_dir/.tarnished/agent-profile.json")
+        fi
+        if ! selection=$(agent_selection_from_options "$profile_json" "$codex" 2>/dev/null) ||
+            [[ "$(jq -r .ai_profile <<< "$selection")" != "$ai_profile" ]]; then
+            if [[ "$(agent_options_id_shape "$profile_json")" != absent ]]; then
+                print_warning "agent profile identifier keys invalid or inconsistent with ai_profile; using legacy profile fields" >&2
+            fi
+            selection=$(agent_selection_from_legacy "$ai_profile" "$codex")
+        fi
+        agent_keys_json=$(jq -c '{primary_agent_id: .primary, review_agent_id: .review,
+            installed_agents: .installed}' <<< "$selection")
+    fi
+
     jq -n \
+        --argjson agent_keys "$agent_keys_json" \
         --argjson languages "$languages_json" \
         --argjson services "$services_json" \
         --arg ai_profile "$ai_profile" \
@@ -1737,15 +1900,15 @@ infer_scaffold_options() {
             codex_enabled: $codex,
             zed_enabled: $zed,
             monorepo: $monorepo
-        }'
+        } + $agent_keys'
 }
 
 # Explicit initial-scaffold selections cannot be used to re-scaffold a project.
 scaffold_flags_supplied() {
     [[ -n "$PROJECT_NAME" || "$MONOREPO_MODE" == true || ${#MODULES[@]} -gt 0 ||
         ${#SELECTED_LANGUAGES[@]} -gt 0 || ${#SELECTED_SERVICES[@]} -gt 0 ||
-        "$CODEX_ENABLED" == true || "$ZED_ENABLED" == true || "$AI_PROFILE_SET" == true ||
-        "$GITHUB_ACTIONS_ENABLED" == true || "$AUTO_TAG_ENABLED" == true || "$OVERWRITE_ALL" == true ]]
+        "$ZED_ENABLED" == true || "$GITHUB_ACTIONS_ENABLED" == true ||
+        "$AUTO_TAG_ENABLED" == true || "$OVERWRITE_ALL" == true ]] || agent_selection_supplied
 }
 
 existing_tarnished_project() {
@@ -2105,9 +2268,9 @@ cleanup_upstream_dir() {
 # lifecycle contract files — so the regression only fires when one of
 # those changes upstream.
 #
-# The AI profile comes from the manifest: apply_decisions_for_scope loads
-# .scaffold_options.{ai_profile,codex_enabled} and calls
-# configure_ai_profile before staging, and the manifest is the declared
+# The agent selection comes from the manifest: populate_setup_state_from_manifest
+# re-derives it (identifier keys, else the target profile, else the legacy
+# keys) before staging, and the manifest is the declared
 # source of truth for what was originally selected. Target files are only a
 # compatibility fallback for manifests written before those keys existed —
 # inferring the profile from whether .codex/config.toml happens to exist
@@ -2132,27 +2295,24 @@ stage_render_placeholders() {
     local ai_profile="$AI_PROFILE"
     local primary_agent="$AI_PRIMARY_AGENT"
     local review_agent="$AI_REVIEW_AGENT"
+    local primary_id="$AI_PRIMARY_ID"
+    local review_id="$AI_REVIEW_ID"
+    local installed="${AI_INSTALLED_AGENTS[*]}"
 
     case "$ai_profile" in
         claude-main | codex-main | dual) ;;
         *)
-            # Manifest predates the ai_profile key, or carries a value this
-            # version does not know. Fall back to the target's own profile.
-            ai_profile=""
-            local profile_file="${target_dir}/.tarnished/agent-profile.json"
-            if [[ -f "$profile_file" ]]; then
-                ai_profile=$(jq -r '.ai_profile // empty' "$profile_file" 2>/dev/null || echo "")
-            fi
-            case "$ai_profile" in
-                claude-main | codex-main | dual) ;;
-                *) ai_profile="claude-main" ;;
-            esac
-            local codex_enabled=false
-            [[ -f "${target_dir}/.codex/config.toml" ]] && codex_enabled=true
-            local names
-            names="$(derive_agent_names_pair "$ai_profile" "$codex_enabled")"
-            primary_agent="${names%%$'\t'*}"
-            review_agent="${names##*$'\t'}"
+            # No resolved selection reached this worker. Fall back to the
+            # target's own profile through the same read-back as
+            # populate_setup_state_from_manifest, as one selection.
+            local selection
+            selection=$(agent_selection_for_target "$target_dir" '{}') || return 0
+            ai_profile=$(jq -r .ai_profile <<< "$selection")
+            primary_agent=$(jq -r .primary_display <<< "$selection")
+            review_agent=$(jq -r .review_display <<< "$selection")
+            primary_id=$(jq -r .primary <<< "$selection")
+            review_id=$(jq -r .review <<< "$selection")
+            installed=$(jq -r '.installed | join(" ")' <<< "$selection")
             ;;
     esac
 
@@ -2176,7 +2336,7 @@ stage_render_placeholders() {
     fi
 
     replace_placeholders "$staging_dir" "$project_name" "$ai_profile" \
-        "$primary_agent" "$review_agent"
+        "$primary_agent" "$review_agent" "$primary_id" "$review_id" "$installed"
 }
 
 # A placeholder value is safe when it is a plain identifier: it ends up
@@ -2202,6 +2362,7 @@ stage_distribution() {
     state="$scratch/options.sh"
     if ! declare -p SELECTED_LANGUAGES SELECTED_SERVICES MONOREPO_MODE IS_ADD_MODULE_MODE MODULES \
         ADD_MODULE_NAME ADD_MODULE_LANG CODEX_ENABLED AI_PROFILE AI_PRIMARY_AGENT AI_REVIEW_AGENT \
+        AI_PRIMARY_ID AI_REVIEW_ID AI_INSTALLED_AGENTS \
         GITHUB_ACTIONS_ENABLED AUTO_TAG_ENABLED POSTGRESQL_ENABLED MYSQL_ENABLED REDIS_ENABLED \
         CELERY_ENABLED UPGRADE_TARGET_DIR UPGRADE_MODE PROJECT_NAME > "$state"; then
         rm -rf "$scratch"
@@ -2704,6 +2865,12 @@ populate_setup_state_from_manifest() {
     AI_PROFILE_SET=false
     AI_PRIMARY_AGENT="Claude Code"
     AI_REVIEW_AGENT="Manual review"
+    AI_PRIMARY_REQUESTED=""
+    AI_REVIEW_REQUESTED=""
+    AI_INSTALL_REQUESTED=()
+    AI_PRIMARY_ID="claude"
+    AI_REVIEW_ID="none"
+    AI_INSTALLED_AGENTS=("claude")
     LOADED_PLUGINS=()
     PLUGIN_NAMES=()
 
@@ -2728,11 +2895,17 @@ populate_setup_state_from_manifest() {
 
     GITHUB_ACTIONS_ENABLED=$(echo "$manifest_json" | jq -r '.scaffold_options.github_actions_enabled // false')
     AUTO_TAG_ENABLED=$(echo "$manifest_json" | jq -r '.scaffold_options.auto_tag_enabled // false')
-    AI_PROFILE=$(echo "$manifest_json" | jq -r '.scaffold_options.ai_profile // "claude-main"')
-    CODEX_ENABLED=$(echo "$manifest_json" | jq -r '.scaffold_options.codex_enabled // false')
     ZED_ENABLED=$(echo "$manifest_json" | jq -r '.scaffold_options.zed_enabled // false')
     MONOREPO_MODE=$(echo "$manifest_json" | jq -r '.scaffold_options.monorepo // false')
-    configure_ai_profile
+
+    # Agent selection (#335 §Data Flow 3): manifest identifier keys, then the
+    # target profile's, then the legacy keys. Dual survives because each
+    # source is read together with its own ai_profile.
+    local agent_options agent_selection
+    agent_options=$(echo "$manifest_json" | jq -c '.scaffold_options // {}')
+    agent_selection=$(agent_selection_for_target "${UPGRADE_TARGET_DIR:-$PWD}" "$agent_options") ||
+        return 1
+    apply_agent_selection "$agent_selection"
 
     # In monorepo per-module scopes we want the language plugins to take
     # the _module path, not _shared. Easiest way: pretend we're in
@@ -2853,7 +3026,7 @@ main() {
     # already installed by the original --monorepo init), so prompting would
     # create a silent no-op (Warning #5 from #263 review).
     if check_tty_available && [[ "$IS_ADD_MODULE_MODE" != true ]]; then
-        prompt_ai_profile_selection
+        prompt_agent_selection
 
         # Ask about project-integration
         if [[ "$GITHUB_ACTIONS_ENABLED" != true ]]; then
@@ -2892,9 +3065,18 @@ main() {
     # Same reasoning for the explicit CLI flags — emit a one-time warning if
     # the user passed them with --add-module so they know they will be no-ops.
     if [[ "$IS_ADD_MODULE_MODE" == true ]]; then
-        if [[ "$CODEX_ENABLED" == true ]]; then
-            print_warning "--codex is ignored in add-module mode (Codex was set up by the original --monorepo init)"
-            CODEX_ENABLED=false
+        local agent_flag
+        for agent_flag in "${AI_INSTALL_REQUESTED[@]}"; do
+            print_warning "--${agent_flag} is ignored in add-module mode (AI agents were set up by the original --monorepo init)"
+        done
+        AI_INSTALL_REQUESTED=()
+        if [[ -n "$AI_PRIMARY_REQUESTED" ]]; then
+            print_warning "--primary is ignored in add-module mode (AI agents were set up by the original --monorepo init)"
+            AI_PRIMARY_REQUESTED=""
+        fi
+        if [[ -n "$AI_REVIEW_REQUESTED" ]]; then
+            print_warning "--reviewer is ignored in add-module mode (AI agents were set up by the original --monorepo init)"
+            AI_REVIEW_REQUESTED=""
         fi
         if [[ "$ZED_ENABLED" == true ]]; then
             print_warning "--zed is ignored in add-module mode (already set up by --monorepo init)"
@@ -2915,7 +3097,10 @@ main() {
         fi
     fi
 
-    configure_ai_profile
+    # Final agent selection (#335): the CLI inputs, or the prompt's answers.
+    local agent_selection
+    agent_selection=$(resolve_cli_agent_selection) || exit 1
+    apply_agent_selection "$agent_selection"
 
     # Confirm settings
     print_section "Setup Configuration"
@@ -2933,7 +3118,7 @@ main() {
     echo "AI Profile:           $AI_PROFILE"
     echo "Primary Agent:        $AI_PRIMARY_AGENT"
     echo "Review Agent:         $AI_REVIEW_AGENT"
-    echo "Codex CLI:            $CODEX_ENABLED"
+    echo "Installed agents:     $(agent_display_list "${AI_INSTALLED_AGENTS[@]}")"
     echo "Zed:                  $ZED_ENABLED"
     echo "Project Integration:  $GITHUB_ACTIONS_ENABLED"
     echo "Auto-Tag:             $AUTO_TAG_ENABLED"
@@ -2989,7 +3174,8 @@ main() {
     fi
 
     # Replace placeholders
-    replace_placeholders "$TARGET_DIR" "$PROJECT_NAME" "$AI_PROFILE" "$AI_PRIMARY_AGENT" "$AI_REVIEW_AGENT"
+    replace_placeholders "$TARGET_DIR" "$PROJECT_NAME" "$AI_PROFILE" "$AI_PRIMARY_AGENT" \
+        "$AI_REVIEW_AGENT" "$AI_PRIMARY_ID" "$AI_REVIEW_ID" "${AI_INSTALLED_AGENTS[*]}"
 
     # Update .gitignore
     update_gitignore "$TARGET_DIR"
@@ -3080,7 +3266,18 @@ main() {
     echo "  pr        - Create a Pull Request"
     echo ""
     echo "Claude workflow: /issue → /design → /implement → /review → /pr"
-    echo "Codex workflow:  \$issue → \$design → \$implement → \$review → \$pr"
+    # The shared .agents skills line only when an installed agent reads them;
+    # each agent's invocation syntax is in its execution-<id>.md.
+    local -a shared_readers=()
+    local agent_id
+    for agent_id in "${AI_INSTALLED_AGENTS[@]}"; do
+        if [[ "$(agent_field "$agent_id" reads_shared)" == true ]]; then
+            shared_readers+=("$agent_id")
+        fi
+    done
+    if [[ ${#shared_readers[@]} -gt 0 ]]; then
+        echo ".agents skills ($(agent_display_list "${shared_readers[@]}")): issue → design → implement → review → pr"
+    fi
 }
 
 # Sourcing exposes helpers to private staging workers and focused tests.

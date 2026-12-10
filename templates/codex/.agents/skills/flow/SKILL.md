@@ -7,9 +7,9 @@ description: Run the full issue lifecycle end to end for one GitHub Issue, optio
 
 ## Overview
 
-Run issue → design → implement → review → pr for one issue, entering at the first incomplete stage. A run can start from a raw requirement, in which case the issue stage creates the number the later stages use. This is the Codex equivalent of Claude Code's `/flow`. It orchestrates the existing stage skills; it does not redefine their behavior. You run as the orchestrator: you hold the requirements dialogue, review each stage's output, triage review findings, and own the merge decision.
+Run issue → design → implement → review → pr for one issue, entering at the first incomplete stage. A run can start from a raw requirement, in which case the issue stage creates the number the later stages use. This is the `.agents` projection of Claude Code's `/flow`, read by every agent that loads `.agents/skills`. It orchestrates the existing stage skills; it does not redefine their behavior. You run as the orchestrator: you hold the requirements dialogue, review each stage's output, triage review findings, and own the merge decision.
 
-Read `.agents/skills/flow/references/execution.md` for scope, Codex tool and model routing, delegation, and verification rules.
+Read `.agents/skills/flow/references/execution.md` (shared rules) plus your agent's `execution-<id>.md` beside it for scope, tool and model routing, delegation, and verification rules.
 
 ## Procedure
 

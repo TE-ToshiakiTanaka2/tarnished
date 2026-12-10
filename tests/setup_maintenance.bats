@@ -264,7 +264,7 @@ full_snapshot() {
     assert_success
     cmp .tarnished/workflows/README.md "$DIST/templates/agent-workflows/.tarnished/workflows/README.md"
     cmp .tarnished/workflows/review.md "$DIST/templates/agent-workflows/.tarnished/workflows/review.md"
-    ! grep -q '{{' .tarnished/workflows/README.md .tarnished/workflows/review.md
+    ! grep -q '{{[A-Z_]*}}' .tarnished/workflows/README.md .tarnished/workflows/review.md
     [[ "$(sha256sum .tarnished/agent-profile.json)" == "$profile_before" ]]
 }
 

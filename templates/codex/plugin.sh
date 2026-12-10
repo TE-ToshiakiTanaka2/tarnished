@@ -4,9 +4,9 @@
 # This file is meant to be sourced by setup.sh, not executed directly.
 # =============================================================================
 # This plugin provides OpenAI Codex CLI integration including:
-# - AGENTS.md template for primary or review agent role
+# - Shared agent assets (AGENTS.md, .agents/skills) through the common.sh
+#   install_shared_agent_assets helper (Codex reads them; #335)
 # - Project-level Codex configuration (.codex/config.toml)
-# - Codex repo-local workflow skills (.agents/skills)
 # - Codex CLI installation script for post-creation setup (npm install -g
 #   under the mise-managed Node from core's mise.toml; no devcontainer feature)
 # - Claude Code integration settings for cross-agent handoff
@@ -40,20 +40,14 @@ plugin_copy() {
 
     print_info "Copying Codex CLI template files..."
 
-    # Copy AGENTS.md
-    if [[ -f "${PLUGIN_DIR}/AGENTS.md" ]]; then
-        copy_with_confirm "${PLUGIN_DIR}/AGENTS.md" "${target_dir}/AGENTS.md"
-    fi
-
     # Copy .codex directory
     if [[ -d "${PLUGIN_DIR}/.codex" ]]; then
         copy_dir_with_confirm "${PLUGIN_DIR}/.codex" "${target_dir}/.codex"
     fi
 
-    # Copy .agents directory for Codex repo-local skills
-    if [[ -d "${PLUGIN_DIR}/.agents" ]]; then
-        copy_dir_with_confirm "${PLUGIN_DIR}/.agents" "${target_dir}/.agents"
-    fi
+    # Shared agent assets (AGENTS.md + .agents/skills): installed by the
+    # common.sh helper for every agent that reads them, once per run (#335).
+    install_shared_agent_assets "$target_dir" codex "${PLUGIN_DIR}/.."
 
     print_success "Codex CLI template files copied"
 }
@@ -132,14 +126,8 @@ EOF
         } >> "$gitignore"
     fi
 
-    # Block 5: Codex repo-local skills — track shared skills, ignore local overrides
-    if ! grep -q "^# Codex Agent Skills (track shared workflow skills)$" "$gitignore" 2>/dev/null; then
-        {
-            echo ""
-            echo "# Codex Agent Skills (track shared workflow skills)"
-            echo ".agents/*"
-            echo "!.agents/skills/"
-            echo "!.agents/skills/**"
-        } >> "$gitignore"
-    fi
+    # Block 5: shared .agents skills — track shared skills, ignore local
+    # overrides. Written by the shared-asset helper (marker unchanged, #335)
+    # after the .codex block, so the .gitignore byte order is as before.
+    ensure_shared_agent_gitignore "$target_dir" codex
 }

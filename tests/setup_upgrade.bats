@@ -353,6 +353,9 @@ seed_tarnished_scaffold() {
         -e "s|{{AI_PROFILE}}|claude-main|g" \
         -e "s|{{AI_PRIMARY_AGENT}}|Claude Code|g" \
         -e "s|{{AI_REVIEW_AGENT}}|Codex CLI|g" \
+        -e "s|{{AI_PRIMARY_AGENT_ID}}|claude|g" \
+        -e "s|{{AI_REVIEW_AGENT_ID}}|codex|g" \
+        -e 's|{{AI_INSTALLED_AGENTS}}|claude", "codex|g' \
         "${SCRIPT_DIR}/templates/agent-workflows/.tarnished/agent-profile.json" \
         > .tarnished/agent-profile.json
     for f in README design implement issue pr review; do
@@ -374,7 +377,7 @@ seed_tarnished_scaffold() {
     bootstrap_and_commit
 
     # Pre-condition: the seeded tree is fully rendered.
-    ! grep -rq '{{' .tarnished/
+    ! grep -rq '{{[A-Z_]*}}' .tarnished/
     local before
     before=$(sha256sum .tarnished/agent-profile.json)
 
@@ -386,7 +389,7 @@ seed_tarnished_scaffold() {
     grep -rq "stale marker" .tarnished/backups
 
     # The whole point: no placeholder token survives the upgrade.
-    run grep -rl '{{' .tarnished/workflows .tarnished/agent-profile.json
+    run grep -rl '{{[A-Z_]*}}' .tarnished/workflows .tarnished/agent-profile.json
     [[ "$status" -ne 0 ]]
 
     # Profile choices remain project-owned.
@@ -424,7 +427,7 @@ seed_tarnished_scaffold() {
     manifest_after=$(jq -S -r '.files' .tarnished-manifest.json | sha256sum | cut -d' ' -f1)
     [[ "$readme_before" == "$readme_after" ]]
     [[ "$manifest_before" == "$manifest_after" ]]
-    ! grep -rq '{{' .tarnished/
+    ! grep -rq '{{[A-Z_]*}}' .tarnished/
 }
 
 @test "#308: --upgrade with a service plugin does not stage a deleted overlay" {
@@ -473,7 +476,7 @@ YML
     [[ "$output" == "0" ]]
     # Rejected, so the render falls back to the directory basename.
     ! grep -rq 'evil|w' .tarnished/
-    ! grep -rq '{{' .tarnished/
+    ! grep -rq '{{[A-Z_]*}}' .tarnished/
 }
 
 @test "#316 legacy arbitrary work and unknown obsolete helper survive prune" {
@@ -750,4 +753,87 @@ MOCK
     run cmp .devcontainer/scripts/post.sh "$SCRATCH/post.before"
     [[ "$status" -eq 0 ]]
     [[ ! -e mise.toml ]]
+}
+
+# -----------------------------------------------------------------------------
+# #335: pre-#335 fixture projects (legacy profile bytes, legacy manifest,
+# shipped pre-#335 updater) under --refresh, --upgrade and --create-manifest.
+# -----------------------------------------------------------------------------
+
+# Scaffold with the current tree, then rewrite it into the exact pre-#335
+# shape: the profile template without the three identifier lines, a manifest
+# without the identifier keys, and the shipped pre-#335 updater.
+_pre335_project() {
+    bash "$SETUP_SH" --lang rust "$@" -y proj >/dev/null 2>&1
+    sed -i '/"primary_agent_id"\|"review_agent_id"\|"installed_agents"/d' .tarnished/agent-profile.json
+    jq -e . .tarnished/agent-profile.json >/dev/null
+    cp "${SCRIPT_DIR}/tests/fixtures/refresh-assets.pre-335.sh" .devcontainer/scripts/refresh-assets.sh
+    local updater_hash
+    updater_hash="sha256:$(sha256sum .devcontainer/scripts/refresh-assets.sh | cut -d' ' -f1)"
+    jq --arg h "$updater_hash" 'del(.scaffold_options.primary_agent_id, .scaffold_options.review_agent_id,
+        .scaffold_options.installed_agents) | .files[".devcontainer/scripts/refresh-assets.sh"] = $h' \
+        .tarnished-manifest.json > "$SCRATCH/m"
+    mv "$SCRATCH/m" .tarnished-manifest.json
+    git add -A
+    git commit -q -m "pre-#335 scaffold"
+}
+
+_legacy_options() {
+    jq -cS '.scaffold_options | {ai_profile, codex_enabled}' .tarnished-manifest.json
+}
+
+_id_options() {
+    jq -cS '.scaffold_options | {primary_agent_id, review_agent_id, installed_agents}' .tarnished-manifest.json
+}
+
+@test "#335: pre-#335 projects keep their selection under --refresh, --upgrade and --create-manifest" {
+    local spec args ids mode profile_before options_before codex
+    for spec in '|{"primary_agent_id":"claude","review_agent_id":"none","installed_agents":["claude"]}' \
+        '--codex|{"primary_agent_id":"claude","review_agent_id":"codex","installed_agents":["claude","codex"]}' \
+        '--ai-profile codex-main|{"primary_agent_id":"codex","review_agent_id":"claude","installed_agents":["claude","codex"]}' \
+        '--ai-profile dual|{"primary_agent_id":"claude","review_agent_id":"none","installed_agents":["claude","codex"]}'; do
+        args="${spec%%|*}"
+        ids="${spec#*|}"
+        for mode in --refresh --upgrade --create-manifest; do
+            cd /
+            rm -rf "$SCRATCH/p"
+            mkdir -p "$SCRATCH/p"
+            cd "$SCRATCH/p"
+            git init -q .
+            # shellcheck disable=SC2086
+            _pre335_project $args
+            profile_before="$(sha256sum .tarnished/agent-profile.json)"
+            options_before="$(_legacy_options)"
+            codex=false
+            [[ -f .codex/config.toml ]] && codex=true
+            [[ "$mode" != --create-manifest ]] || rm .tarnished-manifest.json
+            run bash "$SETUP_SH" "$mode" -y
+            if [[ "$status" -ne 0 ]]; then
+                echo "args='$args' mode=$mode failed: $output" >&2
+                return 1
+            fi
+            # No migration: the profile is untouched and the legacy keys keep their values.
+            [[ "$(sha256sum .tarnished/agent-profile.json)" == "$profile_before" ]]
+            [[ "$(_legacy_options)" == "$options_before" ]]
+            # --refresh/--upgrade keep the legacy manifest shape; --create-manifest
+            # infers the identifier keys from the legacy mapping.
+            if [[ "$mode" == --create-manifest ]]; then
+                [[ "$(_id_options)" == "$(jq -cS . <<< "$ids")" ]]
+            else
+                [[ "$(_id_options)" == '{"installed_agents":null,"primary_agent_id":null,"review_agent_id":null}' ]]
+            fi
+            # Codex capability is preserved; shared assets reach their new bytes.
+            if [[ "$codex" == true ]]; then
+                [[ -f .agents/skills/flow/SKILL.md ]]
+                [[ "$mode" == --create-manifest ]] || [[ -f .agents/skills/flow/references/execution-codex.md ]]
+            else
+                [[ ! -e .agents ]]
+            fi
+            # The shipped pre-#335 updater is recognised and replaced.
+            if [[ "$mode" != --create-manifest ]]; then
+                cmp .devcontainer/scripts/refresh-assets.sh \
+                    "${SCRIPT_DIR}/templates/core/.devcontainer/scripts/refresh-assets.sh"
+            fi
+        done
+    done
 }

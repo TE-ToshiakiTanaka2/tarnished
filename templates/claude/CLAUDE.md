@@ -21,7 +21,7 @@ This file provides context to Claude Code about the project structure and develo
 ├── .devcontainer/          # Devcontainer configuration
 │   ├── devcontainer.json   # Devcontainer settings (no features; see below)
 │   └── scripts/            # post.sh and its setup_*.sh helpers (mise, Claude Code, plugins)
-├── .tarnished/             # Shared Claude/Codex workflow source
+├── .tarnished/             # Shared agent workflow source
 │   ├── agent-profile.json  # Selected primary/review agent profile
 │   └── workflows/          # Agent-neutral lifecycle documentation
 ├── .claude/                # Claude Code configuration
@@ -38,7 +38,7 @@ This file provides context to Claude Code about the project structure and develo
 │   └── Dockerfile.dev      # Development Dockerfile
 ├── docker-compose.yml      # Docker Compose configuration
 ├── mise.toml               # Language runtime versions (node, python, ...), managed by mise
-├── AGENTS.md               # Codex entrypoint when Codex is enabled
+├── AGENTS.md               # Shared agent guide (with agents that read .agents)
 └── CLAUDE.md               # This file
 ```
 
@@ -47,7 +47,7 @@ This file provides context to Claude Code about the project structure and develo
 - **Runtimes** (Node.js, Python, Rust, ...) are declared in `mise.toml`. Change a
   version there, then run `mise install` (or rebuild the container).
 - **OS packages** live in `docker/Dockerfile.dev`.
-- **Claude Code and Codex CLI** are installed by `.devcontainer/scripts/setup_*.sh`
+- **AI agent CLIs** (Claude Code and any optional agents) are installed by `.devcontainer/scripts/setup_*.sh`
   from `post.sh`; Claude Code plugins are declared in `.claude/settings.json`
   (`enabledPlugins`).
 
@@ -93,9 +93,9 @@ docker-compose down
 
 ### Claude Code
 
-Claude Code skills are the Claude-specific projection of the shared workflow source in `.tarnished/workflows/`. Detailed `erd:*` behavior is also available in `.tarnished/workflows/erd/*` for Codex-readable reuse. When changing workflow behavior, update the shared workflow source first, then keep `.claude/skills/*`, `.claude/commands/erd/*`, and Codex-facing `AGENTS.md` aligned.
+Claude Code skills are the Claude-specific projection of the shared workflow source in `.tarnished/workflows/`. Detailed `erd:*` behavior is also available in `.tarnished/workflows/erd/*` for agents that cannot run Claude commands. When changing workflow behavior, update the shared workflow source first, then keep `.claude/skills/*`, `.claude/commands/erd/*`, the shared `.agents/skills/*`, and `AGENTS.md` aligned.
 
-When Claude Code is the primary agent, drive the full lifecycle below. When Claude Code is the configured review agent, focus on `.tarnished/workflows/review.md` and provide independent review feedback without taking over implementation unless the user asks.
+When Claude Code holds the primary role under the role rule in `.tarnished/workflows/README.md` (in a `dual` profile it always does), drive the full lifecycle below. When Claude Code is the configured review agent, focus on `.tarnished/workflows/review.md` and provide independent review feedback without taking over implementation unless the user asks.
 
 Available skills (slash commands):
 

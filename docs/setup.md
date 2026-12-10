@@ -2,45 +2,110 @@
 
 See the [README](../README.md) for first-time setup and everyday maintenance.
 
-## AI workflow profiles
+## AI agent selection
 
 Tarnished keeps the implementation lifecycle in `.tarnished/workflows/` and
-projects it into the agent-specific entrypoints used by Claude Code and Codex.
-This keeps the workflow shape consistent across Claude-main and Codex-main
-projects.
+projects it into the entrypoints each agent reads: `.claude/` and `CLAUDE.md`
+for Claude Code, and the shared `.agents/skills/` plus `AGENTS.md` for every
+agent that loads `.agents` (today Codex CLI). The workflow shape is the same
+whichever agent drives it.
+
+Agents are identified by their CLI command name. `setup.sh --help` lists the
+available agents under "Available Agents".
+
+| Id | Agent | Installed |
+| --- | --- | --- |
+| `claude` | Claude Code | Always |
+| `codex` | Codex CLI | With `--codex`, or when named as primary or reviewer |
+
+Choose two independent roles, plus any extra agents to install:
+
+- `--primary <agent>` — the agent that drives the lifecycle (default `claude`).
+- `--reviewer <agent|none>` — the configured external reviewer. It must
+  differ from the primary. The default is the first other installed agent, or
+  `none`.
+- `--<agent>` (for example `--codex`) — install an optional agent. It is an
+  install flag, not a role: it changes roles only through the default
+  reviewer.
+
+Naming an agent as primary or reviewer installs it. `--reviewer none` means
+"no configured external reviewer": the profile records `Manual review`, and
+`/review` resolves a reviewer by availability (an installed external review
+CLI, then a fresh-context fallback). It does not forbid review.
 
 Run the current checkout's script from your new project directory, or pass the
 same options to the remote setup command in the [README](../README.md).
 
 ```bash
-# Default: Claude Code primary
-bash /path/to/tarnished/setup.sh --ai-profile claude-main
+# Default: Claude Code primary, no configured reviewer
+bash /path/to/tarnished/setup.sh
 
-# Codex primary, Claude Code as review handoff
-bash /path/to/tarnished/setup.sh --ai-profile codex-main
+# Claude Code primary, Codex CLI reviewer (same as --codex)
+bash /path/to/tarnished/setup.sh --primary claude --reviewer codex
 
-# Install both projections and document cross-agent operation
-bash /path/to/tarnished/setup.sh --ai-profile dual
+# Codex CLI primary, Claude Code reviewer
+bash /path/to/tarnished/setup.sh --primary codex --reviewer claude
 
-# Backward-compatible alias: Claude primary + Codex reviewer
-bash /path/to/tarnished/setup.sh --codex
+# Codex CLI primary, no configured reviewer
+bash /path/to/tarnished/setup.sh --primary codex --reviewer none
+
+# Install Codex CLI side by side without a review role
+bash /path/to/tarnished/setup.sh --codex --reviewer none
 ```
 
-Generated projects include:
+Every valid selection, with what it records in
+`.tarnished/agent-profile.json` and the manifest's `scaffold_options`:
 
-- `.tarnished/agent-profile.json` — selected profile and primary/review agents
-- `.tarnished/workflows/` — shared lifecycle source
-- `.tarnished/workflows/erd/` — Codex-readable projection of the existing erd command assets
-- `CLAUDE.md` — Claude Code entrypoint when Claude is installed
-- `AGENTS.md` — Codex entrypoint when Codex is installed
-- `.agents/skills/` — Codex repo-local skills mirroring `issue`, `design`, `implement`, `review`, `pr`, and `flow`
+| Selection (primary, reviewer, installed) | Invocation | `ai_profile` | `primary_agent` | `review_agent` | `codex_enabled` |
+| --- | --- | --- | --- | --- | --- |
+| claude, none, {claude} | *(none)*, `--primary claude`, `--reviewer none` | `claude-main` | Claude Code | Manual review | `false` |
+| claude, codex, {claude, codex} | `--codex`, `--reviewer codex` | `claude-main` | Claude Code | Codex CLI | `true` |
+| claude, none, {claude, codex} | `--codex --reviewer none` | `claude-main` | Claude Code | Manual review | `true` |
+| codex, claude, {claude, codex} | `--primary codex` | `codex-main` | Codex CLI | Claude Code | `true` |
+| codex, none, {claude, codex} | `--primary codex --reviewer none` | `codex-main` | Codex CLI | Manual review | `true` |
+| dual (legacy) | `--ai-profile dual` | `dual` | Claude Code + Codex CLI | Cross-agent review | `true` |
+
+The profile and manifest also record `primary_agent_id`, `review_agent_id`
+and `installed_agents` (dual records `claude`, `none` and both agents, and is
+told apart by `ai_profile: "dual"`). These keys are optional: projects created
+before they existed keep working unchanged.
+
+### Legacy `--ai-profile`
+
+`--ai-profile` still works and maps onto the same selections:
+
+| Legacy option | Equivalent |
+| --- | --- |
+| `--ai-profile claude-main` | `--primary claude` |
+| `--ai-profile codex-main` | `--primary codex` |
+| `--ai-profile dual` | No equivalent. Both agents are installed, and whichever one the user is driving holds the primary role |
+
+With `--ai-profile`, `--primary` / `--reviewer` are accepted only when they
+restate what the profile implies, and `dual` combines with neither. `dual` is
+not offered by the interactive prompt.
+
+### Generated files
+
+- `.tarnished/agent-profile.json` — selected profile, agents and roles
+- `.tarnished/workflows/` — shared lifecycle source; its `README.md` holds the
+  role rule every agent uses to work out which role it holds
+- `.tarnished/workflows/erd/` — agent-readable projection of the existing erd command assets
+- `CLAUDE.md` — Claude Code entrypoint (always installed)
+- `AGENTS.md` — shared agent guide, installed with any agent that reads `.agents`
+- `.agents/skills/` — the `.agents` projection of `issue`, `design`,
+  `implement`, `review`, `pr` and `flow`, shared by every agent that loads
+  `.agents/skills`; per-agent details live in
+  `.agents/skills/flow/references/execution-<id>.md`
+
+### Codex CLI
 
 Codex users can invoke the shared lifecycle with `$issue`, `$design`,
-`$implement`, `$review`, `$pr`, and `$flow`. The generated `AGENTS.md` also treats
-plain `issue` prompts and natural-language mentions of Claude-style `/issue`
-as aliases for the same workflow. Codex's slash-command namespace remains
-reserved for Codex built-ins, so `$issue` is the native skill invocation. If
-your devcontainer already provides isolation and you want the same hands-off
+`$implement`, `$review`, `$pr`, and `$flow` (see
+`.agents/skills/flow/references/execution-codex.md`). Plain `issue` prompts
+and natural-language mentions of Claude-style `/issue` are treated as aliases
+for the same workflow. Codex's slash-command namespace remains reserved for
+Codex built-ins, so `$issue` is the native skill invocation. If your
+devcontainer already provides isolation and you want the same hands-off
 behavior as Claude Code's `--dangerously-skip-permissions`, launch Codex
 explicitly with:
 

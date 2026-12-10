@@ -344,24 +344,177 @@ load_state() {
     done < <(jq -r '.entries | to_entries[] | .key + "\t" + (.value | tojson)' <<< "$STATE")
 }
 
-codex_selected() {
+# Agent capability gating (#335). The definition block below is a byte-for-
+# byte copy of the one in scripts/lib/agents.sh; this standalone script cannot
+# source it, and tests/agent_definition.bats fails when the copies diverge.
+# >>> agent definition >>>
+readonly -a AGENT_DEFINITIONS=(
+    "claude|Claude Code|claude|always|false|"
+    "codex|Codex CLI|codex|optional|true|.codex/config.toml"
+)
+readonly -a SHARED_AGENT_DESTINATIONS=(".agents/skills")
+readonly -a AI_PROFILE_LEGACY_VALUES=("claude-main" "codex-main" "dual")
+# <<< agent definition <<<
+PROFILE_OPTIONS=""
+PROFILE_HAS_IDS=false
+MANIFEST_OPTIONS=""
+SHARED_ENABLED=false
+declare -A AGENT_ENABLED=()
+
+agent_def_field() {
+    local wanted="$1" index="$2" record
+    local -a fields=()
+    for record in "${AGENT_DEFINITIONS[@]}"; do
+        IFS='|' read -r -a fields <<< "$record"
+        if [[ "${fields[0]}" == "$wanted" ]]; then
+            printf '%s\n' "${fields[$index]:-}"
+            return 0
+        fi
+    done
+    return 1
+}
+
+# Read the profile and manifest evidence once. Evidence is kept field by
+# field: a profile that is a JSON object with a legacy ai_profile is retained
+# even when an identifier field is malformed, so its ai_profile and its
+# well-formed identifier fields still count. Anything invalid warns once with
+# the pre-#335 text.
+load_agent_evidence() {
     local profile="${PROJECT_ROOT}/.tarnished/agent-profile.json"
     local manifest="${PROJECT_ROOT}/.tarnished-manifest.json"
+    local legacy
+    legacy=$(printf '%s\n' "${AI_PROFILE_LEGACY_VALUES[@]}" | jq -R . | jq -sc .) || legacy='[]'
     if [[ -e "$profile" || -L "$profile" ]]; then
-        if ordinary_path "$profile" && jq -e '.ai_profile | IN("claude-main", "codex-main", "dual")' "$profile" >/dev/null 2>&1; then
-            jq -e '.ai_profile | IN("codex-main", "dual")' "$profile" >/dev/null && return 0
-        else
+        if ordinary_path "$profile" && jq -e --argjson legacy "$legacy" \
+            'type == "object" and (.ai_profile | IN($legacy[]))' "$profile" >/dev/null 2>&1; then
+            PROFILE_OPTIONS=$(jq -c . "$profile" 2>/dev/null) || PROFILE_OPTIONS=""
+        fi
+        if [[ -z "$PROFILE_OPTIONS" ]] || ! jq -e '
+            ((has("primary_agent_id") | not) or (.primary_agent_id | type == "string")) and
+            ((has("review_agent_id") | not) or (.review_agent_id | type == "string")) and
+            ((has("installed_agents") | not) or
+                (.installed_agents | type == "array" and all(.[]; type == "string")))' \
+            <<< "$PROFILE_OPTIONS" >/dev/null 2>&1; then
             warn 'invalid agent profile; preserving installed capabilities; repair profile when convenient'
         fi
     fi
-    if ordinary_path "$manifest" && [[ -f "$manifest" ]] &&
-        jq -e '.scaffold_options.codex_enabled == true' "$manifest" >/dev/null 2>&1; then
+    # Identifier keys count as present only when every present one is
+    # well-formed and rendered. A malformed or unrendered field leaves the
+    # profile in its pre-#335 reading, so the .agents/skills legacy rule is
+    # kept rather than lost to a broken hand edit.
+    if [[ -n "$PROFILE_OPTIONS" ]] && jq -e '
+        def rendered: type == "string" and (contains("{{") | not);
+        ([has("primary_agent_id"), has("review_agent_id"), has("installed_agents")] | any) and
+        ((has("primary_agent_id") | not) or (.primary_agent_id | rendered)) and
+        ((has("review_agent_id") | not) or (.review_agent_id | rendered)) and
+        ((has("installed_agents") | not) or
+            (.installed_agents | type == "array" and all(.[]; rendered)))' \
+        <<< "$PROFILE_OPTIONS" >/dev/null 2>&1; then
+        PROFILE_HAS_IDS=true
+    fi
+    if ordinary_path "$manifest" && [[ -f "$manifest" ]]; then
+        MANIFEST_OPTIONS=$(jq -ce '.scaffold_options | objects' "$manifest" 2>/dev/null) ||
+            MANIFEST_OPTIONS=""
+    fi
+}
+
+# Names <id> in installed_agents / primary_agent_id / review_agent_id of a
+# profile or scaffold_options object. Other values (unrendered, malformed or
+# unknown to this updater) never match a known id.
+options_name_agent() {
+    [[ -n "$1" ]] || return 1
+    jq -e --arg id "$2" '
+        (.installed_agents | if type == "array" then any(.[]; . == $id) else false end) or
+        .primary_agent_id == $id or .review_agent_id == $id' <<< "$1" >/dev/null 2>&1
+}
+
+# Frozen pre-#335 Codex evidence: a codex-main/dual profile, the manifest's
+# codex_enabled, or .agents/skills while the profile carries no rendered
+# identifier keys (or is absent).
+legacy_codex_evidence() {
+    if [[ -n "$PROFILE_OPTIONS" ]] &&
+        jq -e '.ai_profile | IN("codex-main", "dual")' <<< "$PROFILE_OPTIONS" >/dev/null 2>&1; then
         return 0
     fi
-    if ordinary_path "$PROJECT_ROOT/.codex/config.toml" && [[ -f "$PROJECT_ROOT/.codex/config.toml" ]]; then
+    if [[ -n "$MANIFEST_OPTIONS" ]] &&
+        jq -e '.codex_enabled == true' <<< "$MANIFEST_OPTIONS" >/dev/null 2>&1; then
         return 0
     fi
+    [[ "$PROFILE_HAS_IDS" != true ]] &&
+        ordinary_path "$PROJECT_ROOT/.agents/skills" && [[ -d "$PROJECT_ROOT/.agents/skills" ]]
+}
+
+# Union of positive evidence that <id> is installed; never subtracts.
+agent_enabled() {
+    local id="$1" destination
+    local -a destinations=()
+    [[ "$(agent_def_field "$id" 3)" != always ]] || return 0
+    options_name_agent "$PROFILE_OPTIONS" "$id" && return 0
+    options_name_agent "$MANIFEST_OPTIONS" "$id" && return 0
+    IFS=',' read -r -a destinations <<< "$(agent_def_field "$id" 5)"
+    for destination in "${destinations[@]}"; do
+        [[ -n "$destination" ]] || continue
+        if ordinary_path "$PROJECT_ROOT/$destination" &&
+            [[ -f "$PROJECT_ROOT/$destination" || -d "$PROJECT_ROOT/$destination" ]]; then
+            return 0
+        fi
+    done
+    [[ "$id" == codex ]] && legacy_codex_evidence
+}
+
+# Any enabled agent reads the shared .agents assets, or they are installed.
+shared_assets_enabled() {
+    local record id
+    for record in "${AGENT_DEFINITIONS[@]}"; do
+        id="${record%%|*}"
+        if [[ "${AGENT_ENABLED[$id]:-false}" == true && "$(agent_def_field "$id" 4)" == true ]]; then
+            return 0
+        fi
+    done
     ordinary_path "$PROJECT_ROOT/.agents/skills" && [[ -d "$PROJECT_ROOT/.agents/skills" ]]
+}
+
+compute_agent_gates() {
+    local record id
+    load_agent_evidence
+    for record in "${AGENT_DEFINITIONS[@]}"; do
+        id="${record%%|*}"
+        if agent_enabled "$id"; then
+            AGENT_ENABLED["$id"]=true
+        else
+            AGENT_ENABLED["$id"]=false
+        fi
+    done
+    if shared_assets_enabled; then
+        SHARED_ENABLED=true
+    fi
+}
+
+# 0 when the row's dst equals or lies under a destination of a disabled agent,
+# or under a shared destination while no enabled agent reads shared assets.
+row_gated_off() {
+    local dst record id destination
+    local -a destinations=()
+    dst=$(jq -r '.dst' <<< "$1" 2>/dev/null) || return 1
+    for record in "${AGENT_DEFINITIONS[@]}"; do
+        id="${record%%|*}"
+        IFS=',' read -r -a destinations <<< "$(agent_def_field "$id" 5)"
+        for destination in "${destinations[@]}"; do
+            [[ -n "$destination" ]] || continue
+            if [[ "$dst" == "$destination" || "$dst" == "$destination/"* ]]; then
+                [[ "${AGENT_ENABLED[$id]:-false}" == true ]] && return 1
+                return 0
+            fi
+        done
+    done
+    if [[ "$SHARED_ENABLED" != true ]]; then
+        for destination in "${SHARED_AGENT_DESTINATIONS[@]}"; do
+            if [[ "$dst" == "$destination" || "$dst" == "$destination/"* ]]; then
+                return 0
+            fi
+        done
+    fi
+    return 1
 }
 
 hash_file() {
@@ -635,7 +788,7 @@ persist_state() {
 }
 
 main() {
-    local rc=0 dependency catalog_path defaults row codex=false
+    local rc=0 dependency catalog_path defaults row
     parse_args "$@" || rc=$?
     [[ "$rc" != 1 ]] || return 1
     [[ "$rc" == 0 ]] || return 0
@@ -695,9 +848,11 @@ main() {
         }
         valid_catalog <<< "$CATALOG" || { warn 'settings catalog overlaps a customization; repair mappings and retry'; return 0; }
     fi
-    codex_selected && codex=true
+    # Capability gating (#335): agent-owned destinations follow that agent,
+    # shared .agents destinations follow any enabled agent that reads them.
+    compute_agent_gates
     while IFS= read -r row; do
-        if ! $codex && jq -e '.dst == ".codex/config.toml" or .dst == ".agents/skills" or (.dst | startswith(".agents/skills/"))' <<< "$row" >/dev/null; then
+        if row_gated_off "$row"; then
             continue
         fi
         reconcile_mapping "$row"

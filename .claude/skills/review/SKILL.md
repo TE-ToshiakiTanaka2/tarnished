@@ -1,6 +1,6 @@
 ---
 name: review
-description: Independent code review of the current branch before PR creation. Resolves a reviewer in priority order — configured review agent, Codex CLI, Claude-native fresh-context subagent — then saves the review artifact and applies fixes.
+description: Independent code review of the current branch before PR creation. Resolves a reviewer from the reviewer table in priority order — explicit flag, configured review agent, any available external reviewer CLI, Claude-native fresh-context subagent — then saves the review artifact and applies fixes.
 argument-hint: "[target_branch] [--codex|--claude|--builtin]"
 disable-model-invocation: true
 ---
@@ -57,14 +57,25 @@ Read `references/completion.md` relative to this skill for review evidence and r
 
 ### Phase 2: Resolve the Reviewer
 
-Resolve in priority order (stop at the first match):
+Every reviewer is a row of the reviewer table below. Adding a reviewer CLI means adding a row (and its `.agents` invocation note), not a new rung. Each `Id` is an agent id from Tarnished's agent definition, which is also the reviewer's CLI command name.
 
-1. **Explicit flag** — `--codex` / `--builtin` selects Codex CLI (fail with install instructions if `command -v codex` is empty); `--claude` selects the Claude-native subagent.
-2. **Configured review agent** — Read `.tarnished/agent-profile.json`. Prefer `roles.external-reviewer.agent` (resolving `"review"` through `review_agent`); fall back to `review_agent` when the `roles` key is absent. If it names an installed external agent (e.g. `codex`) distinct from the primary agent, use it. Skip if the file is missing, contains unrendered `{{...}}` placeholders, or names an unavailable tool.
-3. **Codex CLI** — If `command -v codex` succeeds, use Codex (Phase 3A).
-4. **Claude-native fallback** — Use the `code-reviewer` subagent (Phase 3C). Mark the artifact as a fallback review.
+| Id | Display | Flags | Kind | Availability | Invocation | Model / effort source | Artifact label | When unavailable |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `codex` | Codex CLI | `--codex` (exec); `--builtin` (built-in review; opt-in only, never automatic) | external CLI | `command -v codex` | exec: Phase 3A. builtin: Phase 3B | `ISSUE_WORKTREE/.codex/config.toml :: model`, `:: model_reasoning_effort`; `default` when unset or unreadable | `Codex CLI (model: <resolved model>, reasoning effort: <resolved effort>)` | Stop with `npm install -g @openai/codex`; unauthenticated → `codex login`, or the Claude-native reviewer with user consent |
+| `claude` | Claude Code | `--claude` | native | Only when the current session is Claude Code (never from another agent's session) | `code-reviewer` subagent: Phase 3C | Session model and effort (`code-reviewer` has no pin) | `Claude Code code-reviewer (model: <session model>, reasoning effort: <session effort>)`, suffixed `— fallback review` when reached by rung 4 | — |
 
-Then **resolve the reviewer's model and reasoning effort** so they can be recorded in Phase 4. Resolve reviewer configuration and any project-relative profile from `ISSUE_WORKTREE`. For Codex, read `model` and `model_reasoning_effort` from that worktree's `.codex/config.toml` — the reviewer CLI's own config is the single source for both. Record `default` for any value that is unset or unreadable. A config change must be visible in the artifact rather than silently changing review quality.
+Resolve in priority order (stop at the first match). "The active session's agent" is the agent running this skill — `claude` here.
+
+1. **Explicit flag** — Use the row that declares the flag. If an external row's availability check fails, stop with that row's unavailable hint. `--codex` / `--builtin` select the `codex` row (exec / built-in mode); `--claude` selects the `claude` row.
+2. **Configured reviewer** — Read `.tarnished/agent-profile.json` and resolve `roles.external-reviewer.agent` (when the `roles` key or the role is absent, use `"review"`):
+   - `"review"` resolves to `review_agent_id`. When that is absent or an unrendered `{{...}}` value (a profile written before identifier keys existed), resolve the legacy `review_agent` display string instead: `Codex CLI` → `codex`, `Claude Code` → `claude`, `Manual review` / `Cross-agent review` / unrendered / anything else → no configured reviewer.
+   - A concrete id is used directly; `none` means no configured reviewer.
+
+   Use the configured reviewer when it has a row, it differs from the primary agent, and its availability check passes in this session. Resolve the primary agent with the role rule in `.tarnished/workflows/README.md` ("Which role you hold"): in a `dual` profile it is the active session's agent; otherwise `primary_agent_id`, else the legacy `primary_agent` display string. Skip this rung if the profile is missing or unreadable.
+3. **Any available external reviewer** — The first `external CLI` row in table order whose id is not the active session's agent and whose availability check passes. From a Claude Code session this is `command -v codex` → `codex` (Phase 3A).
+4. **Claude-native fallback** — Use the `claude` row's `code-reviewer` subagent (Phase 3C). Mark the artifact as a fallback review.
+
+Then **resolve the reviewer's model and reasoning effort** from the selected row's source column, so they can be recorded in Phase 4. Resolve reviewer configuration and any project-relative profile from `ISSUE_WORKTREE`. For Codex, read `model` and `model_reasoning_effort` from that worktree's `.codex/config.toml` — the reviewer CLI's own config is the single source for both. Record `default` for any value that is unset or unreadable. A config change must be visible in the artifact rather than silently changing review quality.
 
 `roles.external-reviewer` carries no `model` or `reasoning_effort`: the reviewer is executed by another vendor's tool that already owns a config file, and a second declaration site could only drift. `roles.external-reviewer.agent` still selects *which* agent reviews.
 
@@ -98,7 +109,7 @@ This path takes no custom prompt, so it receives **neither** ground truth and ap
 
 A review-only request saves and reports findings without applying fixes. Apply fixes when requested or when review is part of `/flow`. Record completion using `references/completion.md`: a clean review can complete with `None required`; unresolved required fixes or missing review inputs leave it `report-only`.
 
-1. **Save review results** to `docs/review/#{issue_number}/review.md`. The metadata header includes the evidence fields in `references/completion.md` (initially `pending`), branch, base and merge base, review scope with changed-line count, ISO 8601 timestamp, and the reviewer — **including the resolved model and reasoning effort**, using `Codex CLI (model: <resolved model>, reasoning effort: <resolved effort>)`. Mark a Claude-native review as a fallback. The full review output follows the header verbatim.
+1. **Save review results** to `docs/review/#{issue_number}/review.md`. The metadata header includes the evidence fields in `references/completion.md` (initially `pending`), branch, base and merge base, review scope with changed-line count, ISO 8601 timestamp, and the reviewer — **including the resolved model and reasoning effort**, using the selected row's artifact label from the reviewer table (Codex: `Codex CLI (model: <resolved model>, reasoning effort: <resolved effort>)`). Mark a Claude-native review as a fallback. The full review output follows the header verbatim.
 2. **Present review results** to the user.
 3. **Triage** — the orchestrator classifies each finding per the severity policy below and decides what must be fixed.
 4. **Apply fixes** — dispatch the `executor` (`.claude/agents/executor.md`) with the triaged must-fix list. It commits as `fix: address review feedback for #<issue_number>`. A blocked-result comes back to the orchestrator, which answers it or escalates.
@@ -111,7 +122,7 @@ A review-only request saves and reports findings without applying fixes. Apply f
 
 ## Severity taxonomy and fix policy
 
-One taxonomy is used repository-wide — by this skill, the `code-reviewer` subagent, the Codex root prompt in `AGENTS.md`, and CI first-pass review where configured. Because it is shared, triage needs no per-reviewer translation.
+One taxonomy is used repository-wide — by this skill, the `code-reviewer` subagent, the shared agent guide in `AGENTS.md`, and CI first-pass review where configured. Because it is shared, triage needs no per-reviewer translation.
 
 | Severity | Meaning | Policy |
 | --- | --- | --- |

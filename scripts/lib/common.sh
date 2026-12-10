@@ -61,6 +61,15 @@ print_section() {
 }
 
 # =============================================================================
+# Agent Definition (#335)
+# =============================================================================
+
+# The known AI agents and the selection resolver live in a leaf library so
+# that setup.sh, manifest.sh and the helpers below share one definition.
+# shellcheck source=scripts/lib/agents.sh
+source "$(dirname "${BASH_SOURCE[0]}")/agents.sh"
+
+# =============================================================================
 # Hashing
 # =============================================================================
 
@@ -1479,13 +1488,47 @@ sed_escape_replacement() {
 }
 
 # Replace placeholders in files
-# Usage: replace_placeholders <target_dir> <project_name> [ai_profile] [primary_agent] [review_agent]
+#
+# The three identifier arguments (#335) render .tarnished/agent-profile.json's
+# primary_agent_id / review_agent_id / installed_agents. installed_agents is
+# a space-separated id list rendered as the fragment `a", "b` inside the
+# template's ["{{AI_INSTALLED_AGENTS}}"]. Every id is validated against the
+# agent definition (review may also be "none"); an invalid id renders
+# nothing and returns 1.
+#
+# Usage: replace_placeholders <target_dir> <project_name> [ai_profile] [primary_agent]
+#            [review_agent] [primary_agent_id] [review_agent_id] [installed_agents]
 replace_placeholders() {
     local target_dir="$1"
     local project_name="$2"
     local ai_profile="${3:-claude-main}"
     local primary_agent="${4:-Claude Code}"
     local review_agent="${5:-Manual review}"
+    local primary_agent_id="${6:-claude}"
+    local review_agent_id="${7:-${AGENT_REVIEW_NONE}}"
+    local installed_agents="${8:-claude}"
+
+    local -a installed_ids=()
+    read -r -a installed_ids <<< "$installed_agents"
+    local id
+    for id in "$primary_agent_id" "${installed_ids[@]}"; do
+        if ! agent_is_known "$id"; then
+            print_error "replace_placeholders: invalid agent id '${id}'; refusing to render"
+            return 1
+        fi
+    done
+    if [[ "$review_agent_id" != "$AGENT_REVIEW_NONE" ]] && ! agent_is_known "$review_agent_id"; then
+        print_error "replace_placeholders: invalid agent id '${review_agent_id}'; refusing to render"
+        return 1
+    fi
+    if [[ ${#installed_ids[@]} -eq 0 ]]; then
+        print_error "replace_placeholders: invalid agent id ''; refusing to render"
+        return 1
+    fi
+    # Pre-quoted JSON fragment built only from definition-validated ids.
+    local installed_fragment
+    installed_fragment="$(printf '%s", "' "${installed_ids[@]}")"
+    installed_fragment="${installed_fragment%\", \"}"
 
     # Every value below is interpolated into a `sed` program. A newline
     # cannot appear in a replacement at all, and an unescaped `|` would
@@ -1540,12 +1583,18 @@ replace_placeholders() {
                 sed -i '' "s|{{AI_PROFILE}}|${ai_profile_esc}|g" "$file"
                 sed -i '' "s|{{AI_PRIMARY_AGENT}}|${primary_agent_esc}|g" "$file"
                 sed -i '' "s|{{AI_REVIEW_AGENT}}|${review_agent_esc}|g" "$file"
+                sed -i '' "s|{{AI_PRIMARY_AGENT_ID}}|${primary_agent_id}|g" "$file"
+                sed -i '' "s|{{AI_REVIEW_AGENT_ID}}|${review_agent_id}|g" "$file"
+                sed -i '' "s|{{AI_INSTALLED_AGENTS}}|${installed_fragment}|g" "$file"
             else
                 # Linux
                 sed -i "s|{{PROJECT_NAME}}|${project_name_esc}|g" "$file"
                 sed -i "s|{{AI_PROFILE}}|${ai_profile_esc}|g" "$file"
                 sed -i "s|{{AI_PRIMARY_AGENT}}|${primary_agent_esc}|g" "$file"
                 sed -i "s|{{AI_REVIEW_AGENT}}|${review_agent_esc}|g" "$file"
+                sed -i "s|{{AI_PRIMARY_AGENT_ID}}|${primary_agent_id}|g" "$file"
+                sed -i "s|{{AI_REVIEW_AGENT_ID}}|${review_agent_id}|g" "$file"
+                sed -i "s|{{AI_INSTALLED_AGENTS}}|${installed_fragment}|g" "$file"
             fi
         fi
     done
@@ -1613,6 +1662,67 @@ update_gitignore() {
 }
 
 # =============================================================================
+# Shared Agent Assets (#335)
+# =============================================================================
+
+# Target of the last install_shared_agent_assets call in this run, so a
+# second agent that reads the shared assets copies nothing.
+SHARED_AGENT_ASSETS_TARGET=""
+
+# Install the vendor-neutral shared agent assets (AGENTS.md and
+# .agents/skills) when <agent_id> reads them. Every agent plugin calls this
+# unconditionally with its own id; the definition's reads_shared column
+# decides. The sources stay under templates/${SHARED_AGENT_ASSETS_SOURCE}/
+# because relocating them would freeze or delete installed skills through
+# the refresh ownership rules. Both paths are manifest-excluded.
+#
+# Usage: install_shared_agent_assets <target_dir> <agent_id> <templates_root>
+install_shared_agent_assets() {
+    local target_dir="$1" agent_id="$2" templates_root="$3"
+    [[ "$(agent_field "$agent_id" reads_shared 2>/dev/null)" == true ]] || return 0
+    [[ "$SHARED_AGENT_ASSETS_TARGET" != "$target_dir" ]] || return 0
+
+    local source_dir="${templates_root}/${SHARED_AGENT_ASSETS_SOURCE}"
+    if [[ ! -f "${source_dir}/AGENTS.md" ]] || [[ ! -d "${source_dir}/.agents/skills" ]]; then
+        print_warning "shared agent assets not found under ${templates_root}; skipping AGENTS.md/.agents/skills"
+        return 0
+    fi
+
+    print_info "Copying shared agent assets (AGENTS.md, .agents/skills)..."
+    copy_with_confirm "${source_dir}/AGENTS.md" "${target_dir}/AGENTS.md"
+    mkdir -p "${target_dir}/.agents"
+    copy_dir_with_confirm "${source_dir}/.agents/skills" "${target_dir}/.agents/skills"
+    SHARED_AGENT_ASSETS_TARGET="$target_dir"
+    print_success "Shared agent assets copied"
+}
+
+# Append the marker-guarded .agents gitignore block when <agent_id> reads the
+# shared assets. The marker and contents are unchanged from the block the
+# Codex plugin wrote before #335 (changing the marker would re-append it in
+# existing projects).
+#
+# Usage: ensure_shared_agent_gitignore <target_dir> <agent_id>
+ensure_shared_agent_gitignore() {
+    local target_dir="$1" agent_id="$2"
+    [[ "$(agent_field "$agent_id" reads_shared 2>/dev/null)" == true ]] || return 0
+
+    local gitignore="${target_dir}/.gitignore"
+    touch "$gitignore"
+    if [[ -s "$gitignore" ]] && [[ -n "$(tail -c1 "$gitignore")" ]]; then
+        echo "" >> "$gitignore"
+    fi
+    if ! grep -q "^# Codex Agent Skills (track shared workflow skills)$" "$gitignore" 2>/dev/null; then
+        {
+            echo ""
+            echo "# Codex Agent Skills (track shared workflow skills)"
+            echo ".agents/*"
+            echo "!.agents/skills/"
+            echo "!.agents/skills/**"
+        } >> "$gitignore"
+    fi
+}
+
+# =============================================================================
 # TTY Utility Functions
 # =============================================================================
 
@@ -1653,7 +1763,12 @@ show_interactive_mode_error() {
     echo "  --mysql               Include MySQL database service"
     echo "  --redis               Include Redis cache/broker service"
     echo "  --celery              Include Celery task queue (requires Python)"
-    echo "  --codex               Include OpenAI Codex CLI integration"
+    echo "  --primary <agent>     Primary agent: $(agent_ids_text)"
+    echo "  --reviewer <agent>    External reviewer: $(agent_ids_text "$AGENT_REVIEW_NONE")"
+    local agent_id
+    while IFS= read -r agent_id; do
+        printf '  %-21s Install %s (optional agent)\n' "--${agent_id}" "$(agent_field "$agent_id" display)"
+    done < <(agent_optional_ids)
     echo "  --github-actions      Include GitHub Project integration"
     echo "  -y, --yes             Skip confirmation prompts (required for non-interactive)"
     echo ""

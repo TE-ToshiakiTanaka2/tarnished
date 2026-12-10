@@ -54,7 +54,16 @@ Flags (additions in #263 / #265 marked):
 --module <name>              [#265] Repeatable; restrict --upgrade to the named monorepo module.
                                     Disambiguated from #263 by the absence of `:lang`.
 --add-module <name>          [#263] Add a module to an existing monorepo. Pair with --lang.
---codex                      Include OpenAI Codex CLI integration
+--primary <agent>            [#335] Primary agent id from the agent definition (claude, codex).
+                                    Implies the agent is installed. Default: claude.
+--reviewer <agent|none>      [#335] External reviewer id, or none (no configured reviewer; /review
+                                    then resolves by availability). Must differ from --primary.
+                                    Default: first installed agent other than the primary, else none.
+--<agent>                    [#335] Install flag generated for every optional agent in the
+                                    definition (today: --codex). Never assigns a role by itself.
+--codex                      Install Codex CLI. Alone: Claude primary + Codex reviewer (legacy alias).
+--ai-profile <profile>       Legacy: claude-main (default) | codex-main | dual. --primary/--reviewer
+                                    may only restate it; dual combines with neither (#335).
 --zed                        [#323] Add Zed editor support (customizations.zed +
                                     .zed/settings.json) alongside the VS Code setup.
                                     Additive: customizations.vscode is always kept.
@@ -91,6 +100,10 @@ Mutually-exclusive combinations rejected with exit 1:
 | `--upgrade --module unknown` (#265) | Module not in target's `modules.json` |
 | `--upgrade` against project without `.tarnished-manifest.json` (#265) | Root AI refresh runs; helpers skipped with nonzero result and `--create-manifest` guidance |
 | `--upgrade` against dirty git tree (no `--force`) (#265) | Root AI refresh runs; helpers skipped with nonzero result; commit/stash or use helper-only `--force` bypass |
+| `--primary X --reviewer X` (#335) | Primary and reviewer must differ |
+| `--primary` / `--reviewer` with an unknown id (#335) | Error lists the valid ids (`none` only for `--reviewer`) |
+| `--ai-profile P` with a `--primary` / `--reviewer` that differs from what P resolves to; `--ai-profile dual` with either (#335) | Legacy/new contradiction |
+| `--primary` / `--reviewer` / `--<agent>` / `--ai-profile` with `--upgrade` or `--create-manifest` (#265, #335) | The manifest/profile records the selection |
 
 Examples:
 
@@ -101,6 +114,12 @@ Examples:
 
 # Optional Zed editor support (#323) — openable in VS Code or Zed
 ./setup.sh --lang rust --zed -y
+
+# Agent selection (#335)
+./setup.sh --lang rust --primary codex --reviewer claude -y              # ≡ --ai-profile codex-main
+./setup.sh --lang rust --primary claude --reviewer codex -y              # ≡ --codex
+./setup.sh --lang rust --primary codex --reviewer none -y                # Codex primary, no reviewer
+./setup.sh --lang rust --codex --reviewer none -y                        # Codex installed, no role
 
 # Godot 4 .NET (GDScript + C#) (#331); headless by default
 ./setup.sh --lang godot -y
@@ -133,19 +152,24 @@ curl -fsSL .../setup.sh | bash -s -- --monorepo --module jing:python --module ki
 curl -fsSL .../setup.sh | bash -s -- --upgrade --target-version v0.0.76 -y
 ```
 
-Completion message (#246):
+Completion message (#246, generalized #335):
 
 ```
-Available Claude Code commands:
-  /issue     - Create a GitHub Issue
-  /design    - Design architecture for a GitHub Issue
-  /implement - Implement a GitHub Issue
-  /review    - Code review via Codex CLI
-  /pr        - Create a Pull Request
+AI workflow profile: <ai_profile>
+  Primary: <primary display>
+  Review:  <review display>
 
-Workflow: /issue → /design → /implement → /review → /pr
-Codex workflow: $issue → $design → $implement → $review → $pr
+Shared workflow source:
+  .tarnished/workflows/
+
+Available workflow steps:
+  issue / design / implement / review / pr
+
+Claude workflow: /issue → /design → /implement → /review → /pr
+.agents skills (<display names of installed agents that read shared assets>): issue → design → implement → review → pr
 ```
+
+The `.agents skills` line is printed only when such an agent is installed (before #335 a `Codex workflow: $issue …` line was printed unconditionally). Vendor invocation syntax (`$issue` for Codex) lives in `.agents/skills/flow/references/execution-<agent id>.md`. The setup summary prints `Installed agents: <display names>` in place of the former `Codex CLI: <bool>` line. `--help` carries a generated "Available Agents" block (id, display name, install flag per optional agent).
 
 ## Configuration Files
 
@@ -317,19 +341,29 @@ helper, `_godot_resolve_gui_choice`. It calls that helper both from
 
 Per #323, `scaffold_options` gains the optional boolean `zed_enabled`, produced by `infer_scaffold_options` from the presence of `<scope>/.zed/settings.json` and restored into `ZED_ENABLED` by `populate_setup_state_from_manifest` so an `--upgrade` staging run reproduces the same tree it would have scaffolded. Because `.zed/settings.json` is outside `_manifest_path_eligible` (only `.devcontainer/scripts/*.sh` other than `post.sh` is maintenance-eligible), that fidelity affects staging only: `--create-manifest` never hashes the file, `--upgrade` never decides on it, and `--upgrade --prune` cannot delete it. No `MANIFEST_EXCLUDE_GLOBS` entry is needed.
 
-### `setup.sh::derive_agent_names()` (#308)
+### `scripts/lib/agents.sh` — agent definition and selection (#335)
 
-Signature: `derive_agent_names <ai_profile>`. Sets the globals `AI_PRIMARY_AGENT` and `AI_REVIEW_AGENT` from an `ai_profile` value (`claude-main` / `codex-main` / `dual`), with `claude-main` as the fallback for an unrecognized value. Extracted from the previously inline case block so the scaffold path and the upgrade path share exactly one mapping.
+Leaf library sourced by `common.sh` (after the `print_*` helpers). It replaces `setup.sh::derive_agent_names` / `derive_agent_names_pair` / `configure_ai_profile` (#308), whose display-string mapping is now a field of the selection.
 
-Note the values are human display strings — `"Claude Code"`, `"Codex CLI"`, `"Manual review"`, `"Claude Code + Codex CLI"`, `"Cross-agent review"` — not dispatchable agent identifiers. Consumers that need a machine-readable binding read `.tarnished/agent-profile.json :: roles` instead.
+| Function | Signature | Returns |
+| --- | --- | --- |
+| `agent_ids` / `agent_optional_ids` | `()` | ids in definition order (all / `optional` only) |
+| `agent_is_known` | `<id>` | 0 / 1 (`none` is never an id) |
+| `agent_field` | `<id> <display\|command\|install\|reads_shared\|destinations>` | value on stdout |
+| `agent_ids_json` / `agent_ids_text` | `()` / `[<extra>...]` | JSON array / `claude, codex[, extra]` |
+| `agent_selection_resolve` | `[--primary <id>] [--reviewer <id\|none>] [--ai-profile <p>] [--install <id>]...` | selection JSON `{primary, review, installed, ai_profile, codex_enabled, primary_display, review_display, dual}`; `print_error` + 1 on invalid/contradictory input |
+| `agent_selection_from_legacy` | `<ai_profile> <codex_enabled>` | selection JSON (frozen pre-#335 mapping; unknown profile → `claude-main`) |
+| `agent_selection_from_options` | `<json_object> [<codex_evidence>]` | selection JSON from a profile object or `scaffold_options`. Reads the identifier keys together with `ai_profile` from the same object. When the identifier keys are present, rendered, valid and consistent with `ai_profile`, they give `primary`, `review` and `installed`, and `ai_profile == "dual"` additionally restores the dual selection. When they are absent or unrendered, the legacy keys are used. When they are present but invalid or inconsistent, it returns 1. |
+
+`setup.sh` consumers: `resolve_cli_agent_selection` (validation + final CLI resolution), `prompt_agent_selection` (TTY, outside add-module, only when none of `--ai-profile`/`--primary`/`--reviewer` was given: "Select primary agent" over all agents, default `claude`; "Select external reviewer" over `None` + the other agents, default from the default-reviewer rule; `dual` is reachable only through `--ai-profile dual`), `apply_agent_selection <json>` (the only writer of `AI_PRIMARY_ID`, `AI_REVIEW_ID`, `AI_INSTALLED_AGENTS`, `AI_PROFILE`, `CODEX_ENABLED`, `AI_PRIMARY_AGENT`, `AI_REVIEW_AGENT`), `populate_setup_state_from_manifest` and `stage_render_placeholders` (read-back order: manifest ids → target profile ids → legacy keys), `infer_scaffold_options` (identifier keys at root scope only), and step 5 of `load_selected_plugins` (`templates/<id>/plugin.sh` for each installed optional agent, definition order). The full rules and mapping table: data-model.md :: "Agent definition" and "`.tarnished/agent-profile.json` schema"; per-issue rationale: `docs/design/#335/design.md`.
 
 ### `setup.sh::stage_plugin_run()` placeholder rendering (#265, fixed #308)
 
-Signature unchanged: `stage_plugin_run <upstream_dir> <staging_dir>` (and the per-module variant `stage_plugin_run_for_module <upstream_dir> <staging_dir> <lang> <module_name>`). Both now call `replace_placeholders` against `<staging_dir>` after `execute_plugin_post_copies`, using the project name derived from the target directory basename and the `ai_profile` read from the target's `.tarnished/agent-profile.json` (the same source `detect_scaffold_options` uses).
+Signature unchanged: `stage_plugin_run <upstream_dir> <staging_dir>` (and the per-module variant `stage_plugin_run_for_module <upstream_dir> <staging_dir> <lang> <module_name>`). Both now call `replace_placeholders` against `<staging_dir>` after `execute_plugin_post_copies`, using the project name recovered from the target and the agent selection read back as manifest identifier keys → target profile identifier keys → legacy `ai_profile`/`codex_enabled` (#335). `stage_distribution` forwards `AI_PRIMARY_ID`, `AI_REVIEW_ID` and `AI_INSTALLED_AGENTS` to the private staging process alongside the legacy globals.
 
 Without this, `--upgrade` staged **unrendered** template copies while the manifest held hashes of **rendered** files, so `manifest_decide` saw `current == old && new != old` and emitted `UPDATE` — writing `{{PROJECT_NAME}}` / `{{AI_PROFILE}}` / `{{AI_PRIMARY_AGENT}}` / `{{AI_REVIEW_AGENT}}` back over correctly rendered downstream files. Most placeholder-bearing files escaped this because they sit in `MANIFEST_EXCLUDE_GLOBS` (`CLAUDE.md`, `AGENTS.md`, `README.md`, `docker-compose.yml`, `.devcontainer/devcontainer.json`); the exposed set was exactly `.tarnished/agent-profile.json` and `.tarnished/workflows/{README,issue,design,implement,review,pr}.md`, which historically were manifest-tracked and placeholder-bearing; the profile is now project-owned and workflow contracts use refresh. The regression only fired when one of those files changed upstream — which #308 is the first change to do.
 
-`replace_placeholders` carries a hard-coded file list (`scripts/lib/common.sh`), so any new placeholder-bearing scaffolded file must be added there. New contract files introduced by #308 (`.tarnished/workflows/flow.md`) are authored placeholder-free instead. #331 adds `docker-compose.godot-gui.yml`, which needs `{{PROJECT_NAME}}` as its service key. Unlike the service overlays it is never merged away, so it must be rendered in place.
+`replace_placeholders` carries a hard-coded file list (`scripts/lib/common.sh`), so any new placeholder-bearing scaffolded file must be added there. Since #335 its signature is `replace_placeholders <target_dir> <project_name> [ai_profile] [primary_agent] [review_agent] [primary_agent_id=claude] [review_agent_id=none] [installed_agents="claude"]`; it renders `{{AI_PRIMARY_AGENT_ID}}`, `{{AI_REVIEW_AGENT_ID}}` and `{{AI_INSTALLED_AGENTS}}` (the last as the pre-quoted fragment `claude", "codex` inside the template's `["…"]`), validates every id against the agent definition and fails closed (return 1, nothing rendered) on an invalid one. New contract files introduced by #308 (`.tarnished/workflows/flow.md`) are authored placeholder-free instead. #331 adds `docker-compose.godot-gui.yml`, which needs `{{PROJECT_NAME}}` as its service key. Unlike the service overlays it is never merged away, so it must be rendered in place.
 
 ### `scripts/lib/common.sh::sha256_file()` (#265)
 
@@ -472,6 +506,7 @@ Loaded by `setup.sh` in `--create-manifest` and `--upgrade` modes. Provides mani
 | `manifest_path` | `<scope_root>` | `<root>/.tarnished-manifest.json` on stdout | none |
 | `manifest_exists` | `<scope_root>` | exit `0` if file present | none |
 | `manifest_read` | `<scope_root>` | parsed JSON on stdout (jq) | exits non-zero on missing file, malformed JSON, or `manifest_version > MANIFEST_SUPPORTED_VERSION` |
+| `manifest_options_valid` | `<scaffold_options_json>` | exit `0` if valid | none. Plugin-selecting values are validated before they can become source paths: known languages/services, `ai_profile` ∈ `AI_PROFILE_LEGACY_VALUES`, booleans; since #335 the optional `primary_agent_id`/`review_agent_id`/`installed_agents` against `agent_ids_json` (plus `none` for the reviewer, unique array, primary ≠ reviewer, primary ∈ installed), all three or none, and consistency with `ai_profile` via `agent_selection_from_options` (`dual` ⇒ claude/none/codex installed; `codex-main` ⇒ primary codex; `claude-main` ⇒ primary ≠ codex). Both shapes accepted |
 | `manifest_write` | `<scope_root> <version> <commit> <scaffold_options_json>` | exit `0` on success | atomic replace via `tmp + mv`; reads `MANIFEST_TRACKED` |
 | `manifest_walk_directory` | `<root>` | `<rel_path>\t<hash>` lines on stdout | none. Private staging/source inventory only; never bootstrap ownership by scanning downstream. Honors positive eligibility plus exclusions. |
 | `manifest_decide` | `<old_h_or_-> <current_h_or_-> <new_h_or_->` | one of `NOOP \| UPDATE \| SKIP_EDITED \| NEW \| SKIP_NEW_CONFLICT \| LEAVE_REMOVED \| PRUNE \| SKIP_USER_DELETED` on stdout | none. Pure function. Reads global `PRUNE_ENABLED` for the LEAVE_REMOVED/PRUNE branch. |
@@ -509,14 +544,14 @@ Signature: `update_gitignore <target_dir>`. Seeds `${target_dir}/.gitignore` wit
 | `list_module_names` | `<target_dir>` | newline-separated names on stdout | none |
 | `list_existing_compose_services` | `<target_dir>` | newline-separated service ids on stdout | none |
 
-### `templates/codex/plugin.sh::plugin_post_copy` — gitignore step (#259)
+### `templates/codex/plugin.sh::plugin_post_copy` and `common.sh::ensure_shared_agent_gitignore` — gitignore steps (#259, #335)
 
-Same idempotency contract as above. Appends Codex-specific blocks:
+Same idempotency contract as above. Codex appends its own block, then calls `ensure_shared_agent_gitignore "$target_dir" codex`, so the byte order of the two blocks is unchanged from #259:
 
-| Block | Marker (line-anchored) | Contents |
-| --- | --- | --- |
-| Codex whitelist | `# Codex CLI (track shared config only)` | `.codex/*` + `!.codex/config.toml` |
-| Codex repo skills | `# Codex Agent Skills (track shared workflow skills)` | `.agents/*` + allowlist: `skills/` |
+| Block | Writer | Marker (line-anchored) | Contents |
+| --- | --- | --- | --- |
+| Codex whitelist | `templates/codex/plugin.sh` | `# Codex CLI (track shared config only)` | `.codex/*` + `!.codex/config.toml` |
+| Shared `.agents` skills | `ensure_shared_agent_gitignore <target> <agent_id>` (no-op unless the agent's definition has `reads_shared=true`; first caller writes it) | `# Codex Agent Skills (track shared workflow skills)` — historical wording kept, since a marker edit re-appends the block | `.agents/*` + `!.agents/skills/` + `!.agents/skills/**` |
 
 ### `templates/languages/godot/plugin.sh::plugin_post_copy_shared` — gitignore step (#331)
 
@@ -531,9 +566,20 @@ The patterns are unanchored, so they also match inside monorepo modules.
 
 The Codex plugin touches `${target_dir}/.gitignore` if it is missing, then only appends marker-guarded blocks. This keeps fresh Codex projects and existing projects on the same idempotent path even though `setup.sh` runs plugin post-copy hooks before `update_gitignore`.
 
-### `templates/codex/.agents/skills/*` (#Codex workflow parity)
+### Shared `.agents/skills/*` + `AGENTS.md` (source `templates/codex/`, Codex workflow parity, generalized #335)
 
-Codex repo-local skills are copied verbatim by `templates/codex/plugin.sh::plugin_copy` into downstream `.agents/skills/`. They mirror the Claude lifecycle names while delegating detailed behavior to `.tarnished/workflows/` and, when present, `.claude/skills/*` compatibility references.
+Vendor-neutral lifecycle skills read by every agent that loads `.agents/skills` (Codex CLI today). They are installed by `common.sh::install_shared_agent_assets <target_dir> <agent_id> <templates_root>` — called unconditionally by each agent plugin's `plugin_copy` with its own id, a no-op unless the definition row has `reads_shared=true`, and guarded so a run installs them once (`SHARED_AGENT_ASSETS_TARGET`). It copies `<templates_root>/codex/AGENTS.md` (`copy_with_confirm`, rendered by `replace_placeholders`) and `<templates_root>/codex/.agents/skills` (`copy_dir_with_confirm`); a missing source warns and returns 0. The source stays under `templates/codex/` because the refresh mapping `templates/codex/.agents/skills → .agents/skills` must keep its `src`: refresh state binds installed files to the full mapping, and an absent explicit `src` proves upstream removal. They mirror the Claude lifecycle names while delegating detailed behavior to `.tarnished/workflows/` and, when present, `.claude/skills/*` compatibility references.
+
+`flow/references/execution.md` holds only shared rules (scope/continuity, erd lookup, capability-level tool mapping, the role rule, role-override resolution, delegation, independent review, verification) and routes each agent to `execution-<agent id>.md` in the same directory; `execution-codex.md` carries the Codex tool translation, session defaults, `$<skill>` invocation and the `--dangerously-bypass-approvals-and-sandbox` note. `AGENTS.md` (copy-once, project-owned afterwards) names no vendor list.
+
+**Role rule.** `execution.md`, `AGENTS.md` and `.tarnished/workflows/README.md` carry the role rule (data-model.md, the agent-profile resolution contract) verbatim, between `<!-- role-rule:start -->` / `<!-- role-rule:end -->`. `tests/agent_definition.bats` asserts that the three spans are byte-identical. The rule lets an agent decide whether it is primary:
+
+1. `dual` → every installed agent is primary when driven.
+2. Else the identifier keys.
+3. Else the legacy display table.
+4. Else, for an unknown binding, act as primary for the user's request.
+
+A non-primary agent focuses on independent review.
 
 | Skill | Purpose |
 | --- | --- |
@@ -544,7 +590,7 @@ Codex repo-local skills are copied verbatim by `templates/codex/plugin.sh::plugi
 | `pr` | PR creation, CI validation, optional merge, and target branch update |
 | `flow` | Lifecycle orchestration across the five stages (#308) |
 
-Each skill directory also carries `agents/openai.yaml` declaring `interface.display_name` and `interface.short_description`.
+Each skill directory also carries `agents/openai.yaml` declaring `interface.display_name` and `interface.short_description` — Codex-only UI metadata that stays inside the shared tree (a separate mapping would overlap `.agents/skills`; removing it from the source would prune it from Codex projects) and is inert to other readers.
 
 ### Lifecycle skill argument surface (#308, #310)
 
@@ -616,9 +662,27 @@ Triggers include a requirement-level ambiguity producing different public interf
 | `orchestrator` | `.claude/settings.json :: model` | `claude-fable-5-2` | `.claude/settings.json :: effortLevel` (`low`\|`medium`\|`high`\|`xhigh`) | `high` |
 | `designer` | `.claude/agents/designer.md` frontmatter `model:` | `claude-opus-5-5[1m]` | `.claude/agents/designer.md` frontmatter `effort:` (`low`\|`medium`\|`high`\|`xhigh`\|`max`) | `high` |
 | `executor` | `.claude/agents/executor.md` frontmatter `model:` | `claude-opus-5-5` | `.claude/agents/executor.md` frontmatter `effort:` (same set) | `medium` |
-| `external-reviewer` | Reviewer's own CLI configuration (`.codex/config.toml :: model`) | Codex default: `gpt-6-astra` | Reviewer's own CLI configuration (`.codex/config.toml :: model_reasoning_effort`) | Codex default: `high` |
+| `external-reviewer` | Selected reviewer row's source in the `/review` reviewer table (Codex: `.codex/config.toml :: model`) | Codex default: `gpt-6-astra` | Same row (Codex: `.codex/config.toml :: model_reasoning_effort`) | Codex default: `high` |
 
 The table describes Claude dispatch. Codex-native `designer` and `executor` inherit the active Codex session model and reasoning effort unless a supported explicit override is set; Claude frontmatter `model:` and `effort:` do not apply to Codex. `roles.<role>.model` defaults to `null` for the three primary roles; `external-reviewer` has no model key, and no role has an effort key. A non-null override is vendor-specific to the actual dispatcher, including in `dual` mode. Keep it `null` for a profile shared across vendors, and report incompatible overrides rather than translating them. Claude dispatch model precedence is profile override → agent frontmatter → session inheritance; Claude dispatch effort precedence is `CLAUDE_CODE_EFFORT_LEVEL` → agent frontmatter → session effort. The session's own effort is the per-model `modelSettings.<model-id>.effortLevel` (written by `/effort`) when present, otherwise the top-level `effortLevel`. Codex precedence is supported profile override → active Codex session. `code-reviewer` carries no pin and inherits the session model and effort. `merge_claude_settings` carries both `model` and `effortLevel` through every scaffold merge (regression-tested in `tests/common_json.bats`).
+
+### `/review` reviewer table (#335)
+
+Phase 2 of `.claude/skills/review/SKILL.md` resolves the reviewer from a table with one row per reviewer; adding a reviewer adds a row, not a rung. `.tarnished/workflows/review.md` and `.agents/skills/review/SKILL.md` state the same ladder agent-neutrally and point at the table.
+
+| Id | Flags | Kind | Availability | Invocation | Model / effort source | Artifact label | When unavailable |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `codex` | `--codex` (exec), `--builtin` (built-in review, opt-in only) | external CLI | `command -v codex` | ``echo "${REVIEW_PROMPT}" \| codex exec - -C "$ISSUE_WORKTREE" --sandbox read-only -c model=… -c model_reasoning_effort=…`` (omit `-c` for `default`); builtin: `codex review --base "$BASE_COMMIT"` (no ground truths — recorded) | `ISSUE_WORKTREE/.codex/config.toml` (`default` when unset) | `Codex CLI (model: …, reasoning effort: …)` | `npm install -g @openai/codex`; `codex login` |
+| `claude` | `--claude` | native | only when the current session is Claude Code | `code-reviewer` subagent (general-purpose read-only subagent if absent) | session (no pin) | `Claude Code code-reviewer (…)`, marked fallback when reached by rung 4 | — |
+
+Ladder:
+
+1. **Explicit flag.** Use the flag's row. An unavailable external row stops with its hint.
+2. **Configured reviewer, by identifier.** Resolve `roles.external-reviewer.agent` → `review_agent_id` → the legacy display table (`Codex CLI`→codex, `Claude Code`→claude, `Manual review`/`Cross-agent review`→none). Use it when it has a row, differs from the primary agent and is available. The primary is resolved by the role rule (data-model.md), so in `dual` it is the active session's agent.
+3. **First available external row** in table order whose id is not the active session's agent.
+4. **Fallback.** In a Claude Code session, the native `code-reviewer`. Otherwise, a fresh-context read-only subagent, else labelled self-review.
+
+With a dual profile (`review_agent_id: none`), a Claude session reaches Codex at rung 3 and a Codex session reaches the fallback. Both are the pre-#335 outcomes. The Codex command and label are unchanged from #308. `argument-hint` stays `[target_branch] [--codex|--claude|--builtin]`, mirroring the flags column. No headless Claude invocation from a non-Claude session exists; the `.agents` projection keeps its fresh-context/self-review fallback for that case.
 
 `/review` carries two ground truths rather than one (#312): the design document and the issue's Requirements section, with a criterion for each. Criterion 8 asks whether the implementation matches the design; criterion 9 asks whether the branch carries every requirement in the issue. Only the second can catch a requirement dropped upstream of the design — without it, a requirement lost at the `/issue` stage flows through design, implementation, and review with every check returning green.
 
@@ -786,11 +850,13 @@ refresh-assets.sh [--config PATH] [--project-root PATH] [--source-dir PATH]
 
 Explicit source is read-only and bypasses cache fetching; explicit root avoids targeting the setup checkout. Validate arguments, mappings, source/destination/state symlink boundaries and cache origin/cleanliness/project separation. Enumerate upstream/overlay files plus prior provenance; never mirror-delete destination trees. Unknown siblings remain intact. Currently distributed edited/unknown files require verified backups before replacement; deleted distributed targets are restored. Manifest v2 retains missing legacy helper deletion intent in optional `deleted_paths`, separately from trusted `files` hashes, until exact restored distribution bytes are adopted. Safe upstream removals require unchanged last-installed hashes, and overlay-origin content is never pruned. State persistence is atomic and only successful/exactly matched entries advance. Reconcile even at unchanged SHA.
 
+Agent gating (#335, replaces `codex_selected`): the script embeds a byte-identical copy of the `scripts/lib/agents.sh` definition block (`AGENT_DEFINITIONS`, `SHARED_AGENT_DESTINATIONS`, `AI_PROFILE_LEGACY_VALUES`; parity asserted by `tests/agent_definition.bats`). `row_gated_off` skips a catalog row whose `dst` equals or lies under a destination owned by an agent that `agent_enabled` rejects, or under a shared destination while `shared_assets_enabled` is false. `agent_enabled <id>` is a union of evidence: `always` agents; profile `installed_agents`/`primary_agent_id`/`review_agent_id`; the same manifest keys; an owned destination present on disk; and, for Codex only, the frozen `legacy_codex_evidence` (`ai_profile` ∈ {codex-main, dual}, `codex_enabled == true`, `.agents/skills` present while the profile is absent or pre-#335-shaped). Unknown ids are ignored. `shared_assets_enabled` = an enabled `reads_shared` agent, or `.agents/skills` exists. The invalid-profile warning text is unchanged. Every change to this script appends the previously shipped hash to `scripts/lib/refresh-legacy.json :: helper_hashes`.
+
 Dry-run prints concrete file decisions with no target/persistent-cache writes; unavailable source is an explicitly incomplete preview. Warn with recovery hints on runtime failures and return 0; only unknown CLI flags return 1. Summaries distinguish installed, backed-up, unchanged, preserved/unsafe, removals and failures, and report backup locations.
 
 ### `templates/agent-workflows/.tarnished/refresh.json`
 
-Project-owned schema 1, with optional `use_default_managed_paths`. See data-model.md for the full ownership/state contract. Defaults cover Claude assets/settings, applicable Codex skills/settings, shared lifecycle contract files and the erd projection, with nonoverlapping destination mappings and matching `.local` sidecars. The template/workspace copies and manifest exclusion lists remain synchronized. Runtime never rewrites project config/profile. Setup migrates only missing or exactly recognized legacy default catalogs; custom/empty mappings remain explicit project choices.
+Project-owned schema 1, with optional `use_default_managed_paths`. See data-model.md for the full ownership/state contract. Defaults cover Claude assets/settings, the shared `.agents` skills and agent-owned settings (each applied per the agent gating above; sources unchanged by #335), shared lifecycle contract files and the erd projection, with nonoverlapping destination mappings and matching `.local` sidecars. The template/workspace copies and manifest exclusion lists remain synchronized. Runtime never rewrites project config/profile. Setup migrates only missing or exactly recognized legacy default catalogs; custom/empty mappings remain explicit project choices.
 
 ### `templates/core/plugin.sh::plugin_post_copy` — refresh-assets wiring (#279)
 
@@ -880,7 +946,7 @@ godot-specific module files (#331): `gdlintrc` and `.editorconfig` are copied by
 
 ### Non-language plugin contract (`templates/{core,claude,codex,services/<svc>,github-actions/<wf>}/plugin.sh`)
 
-Unchanged in shape. These plugins implement `plugin_post_copy(target_dir)` and operate on `target_dir = project root` in both single and monorepo modes. Since #325: `core` copies `mise.toml` and the `setup_mise.sh` / `setup_claude.sh` / `npm_global_cli.sh` helpers and places the `# mise Runtime Setup` and `# Claude Code Setup` blocks; `codex` has no devcontainer overlay and places `# Codex CLI Setup` before `# Claude Code Plugin Setup`; `postgresql` and `mysql` add a `plugin_dockerfile(target_dir)` that calls `dockerfile_add_os_packages`. Since #323, `core` and the three service plugins also call `apply_zed_assets "$target_dir" "$PLUGIN_DIR"` once — a no-op unless `--zed` was selected and the flavor ships a `.zed/` directory. Service plugins remain mode-agnostic because their existing `{{PROJECT_NAME}}-<svc>` naming convention naturally produces monorepo-correct service names (e.g., `myapp-db` in single mode, `elsur-db` in monorepo mode for project `elsur`).
+Unchanged in shape. These plugins implement `plugin_post_copy(target_dir)` and operate on `target_dir = project root` in both single and monorepo modes. Since #325: `core` copies `mise.toml` and the `setup_mise.sh` / `setup_claude.sh` / `npm_global_cli.sh` helpers and places the `# mise Runtime Setup` and `# Claude Code Setup` blocks; `codex` has no devcontainer overlay and places `# Codex CLI Setup` before `# Claude Code Plugin Setup`, and since #335 installs the shared `AGENTS.md` + `.agents/skills` and their gitignore block through `install_shared_agent_assets` / `ensure_shared_agent_gitignore` rather than owning them (an optional agent's plugin lives at `templates/<id>/` and is loaded in definition order at step 5 of `load_selected_plugins`); `postgresql` and `mysql` add a `plugin_dockerfile(target_dir)` that calls `dockerfile_add_os_packages`. Since #323, `core` and the three service plugins also call `apply_zed_assets "$target_dir" "$PLUGIN_DIR"` once — a no-op unless `--zed` was selected and the flavor ships a `.zed/` directory. Service plugins remain mode-agnostic because their existing `{{PROJECT_NAME}}-<svc>` naming convention naturally produces monorepo-correct service names (e.g., `myapp-db` in single mode, `elsur-db` in monorepo mode for project `elsur`).
 
 `templates/core/plugin.sh::plugin_post_copy` gains an internal monorepo-mode branch (#263) gated on `${MONOREPO_MODE}` that writes `modules.json` from the registered `MODULES` array and writes `<module>/CLAUDE.md` per module — internal logic, not a contract change.
 
@@ -932,6 +998,14 @@ Single mode: takes the `else` branch for all plugins → identical to today's be
 | `mise_toml_has_key` invalid section or key | `print_error`, exit 2 → caller `print_warning` (#331) | The alias/tool pair is skipped |
 | Godot GUI overlay enabled on a host without `/dev/dxg` | Docker refuses to start the container (#331) | Documented recovery: remove `"../docker-compose.godot-gui.yml"` from `dockerComposeFile` and rebuild; the default answer off-WSLg is `n` |
 | `--zed` in `--add-module` mode | shell warning, flag reset to `false` (#323) | Mirrors `--codex`: root assets were installed by the original init |
+| Unknown agent id, `--primary none`, primary = reviewer, `--ai-profile` contradicting `--primary`/`--reviewer`, `dual` with either | shell error, exit 1 (#335) | `agent_selection_resolve`; messages list valid ids from the definition |
+| `--primary` / `--reviewer` / `--<agent>` in `--add-module` mode | shell warning, values reset (#335) | Same treatment as `--codex` / `--ai-profile` |
+| Agent options against an existing Tarnished project | shell error, exit 1 (#335) | `scaffold_flags_supplied` counts them; existing guidance |
+| Invalid `scaffold_options` identifier keys, a partial set, or ids inconsistent with `ai_profile` (e.g. `dual` with non-claude/none ids) | shell error, exit 1 (#335) | `manifest_options_valid` → "Invalid manifest scaffold options" |
+| Profile identifier keys invalid or inconsistent with `ai_profile` | setup warning `agent profile identifier keys invalid or inconsistent with ai_profile; using legacy profile fields` + legacy fallback (`ai_profile`, incl. `dual`, wins); refresh warns "invalid agent profile; preserving installed capabilities" for wrong types only + evidence chain (#335) | Hand-edited `.tarnished/agent-profile.json` |
+| `replace_placeholders` invalid agent id | `print_error`, return 1, nothing rendered (#335) | Fail closed |
+| Installed optional agent without `templates/<id>/plugin.sh` | shell warning, plugin skipped | `load_selected_plugins` step 5 (e.g. older `--target-version`) |
+| Shared agent asset source missing | shell warning, return 0 (#335) | `install_shared_agent_assets` |
 | `--zed` against an existing Tarnished project | shell error, exit 1 (#323) | `scaffold_flags_supplied` counts `--zed` as a scaffold selection, so the existing "use --refresh / --add-module" guidance fires instead of a silent refresh |
 | `scaffold_options.zed_enabled` present but not boolean | shell error, exit 1 (#323) | `manifest_options_valid` rejects it → `manifest_read` "Invalid manifest scaffold options" |
 | Mutually-exclusive setup.sh flags | shell error, exit 1 | `--monorepo --add-module`, `--module --add-module`, `--monorepo --lang` (no `--module`) (#263); `--upgrade --monorepo`, `--upgrade --add-module`, `--upgrade --create-manifest`, `--create-manifest --monorepo`, `--create-manifest --add-module` (#265) |
