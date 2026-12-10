@@ -53,3 +53,7 @@ Re-review: the revised §5, §D7 "Agent evidence", §D8 and the shared `api-spec
 
 - Every signed-in behaviour is documented-only: a successful headless response, deny-rule enforcement, workspace trust prompts, workspace MCP loading, skill discovery. The design's fail-safe rule means a wrong assumption makes a review fail rather than pass, but the reviewer path may turn out not to work at all until checklist items M1–M12 are run by someone who can sign in.
 - `agy` is closed-source and self-updating; flags verified against 1.5.27 can change without notice.
+
+## Amendment after independent review (2026-12-10)
+
+The independent review of the implementation (`docs/review/#336/review.md`) showed that the statement above — "a wrong assumption makes a review fail rather than pass" — holds for the review *result* but overclaimed for *effects*: the original fingerprint missed content changes under already-ignored paths and git-internal files, and nothing observes effects outside the worktree. The runner now adds a ctime scan of the worktree and its git directories, and the design documents were amended in place to state the remaining limit: writes to other paths and network access during an `agy` review are prevented only by `agy`'s own permission rules, which stay unverified until checklist item M7 is run. The orchestrator's round-0 design review did not catch this.

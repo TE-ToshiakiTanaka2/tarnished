@@ -60,7 +60,7 @@ bash .claude/scripts/review-agy.sh --worktree <dir> --prompt-file <file> \
 | `--probe` | — | — | Availability check only; no review run |
 | `--worktree` | run | — | Git worktree to review; `agy` runs with it as the working directory |
 | `--prompt-file` | run | — | Complete review prompt (any size) |
-| `--meta-file` | no | none | Write the metadata JSON here (outside the worktree) |
+| `--meta-file` | no | none | Write the metadata JSON here. It must be a regular, non-symlink path whose directory exists, outside the worktree and its git directories (else exit 2). It is written atomically (temporary file in the same directory, then `mv -T`) |
 | `--timeout` | no | `1800` | Outer wall-clock limit in seconds |
 
 The exact `agy` invocation built by the runner:
@@ -84,6 +84,8 @@ The runner never passes `-p`, `--mode`, `--model`, `--effort`, `--sandbox`, `--a
   2. Write the Review Prompt Template, with criteria inline, to a `mktemp` file outside the worktree.
   3. Run `bash <project root>/.claude/scripts/review-agy.sh --worktree "$ISSUE_WORKTREE" --prompt-file … --meta-file …`.
   4. Exit 0 → stdout is the review output; the label comes from the meta file. Exit 4/5 → a failed external run, never saved as a review.
+  5. The phase states the guarantee exactly. The runner detects any change inside the reviewed worktree and its git directories. Effects outside them (other paths, network) are prevented only by `agy`'s own permission rules, which are unverified (checklist M7).
+  6. The prompt's last line asks for the verdict on its own line (`**Overall**: APPROVE, REQUEST_CHANGES or COMMENT`), matching the complete-verdict-line check.
 - Rung 3 text: "From a Claude Code session this is `codex` (Phase 3A), else `agy` (Phase 3D)".
 - The four rungs and the "External reviewer execution fails" rule are unchanged and shared by every row. Error Handling gains only:
   - the `agy` install and sign-in hint for an explicit flag, parallel to the Codex lines;
@@ -125,7 +127,7 @@ jq -nc --argjson user "$user_settings_or_empty_object" --arg provider "$provider
 
 `$user_settings_or_empty_object` is `~/.gemini/antigravity-cli/settings.json` when it parses as a JSON object, else `{}`. The file is only read.
 
-**`setup_agy` installer**: downloaded to `$(mktemp)`, run as `timeout 600 bash <file>` with no arguments.
+**`setup_agy` installer**: downloaded to `$(mktemp)` and run as `timeout --kill-after=30 600 bash <file>` with no arguments. Exits 124 and 137 both count as a timeout. **Probe**: `timeout --kill-after=5 20 agy models`; 124 and 137 likewise.
 
 ### Output
 
@@ -134,35 +136,40 @@ jq -nc --argjson user "$user_settings_or_empty_object" --arg provider "$provider
 | Code | Meaning | stdout | stderr |
 | --- | --- | --- | --- |
 | 0 | Probe: available. Run: review succeeded | probe: `auth=<account\|api-key>`; run: the review `response` | diagnostics |
-| 2 | Usage error (unknown or missing option, unreadable prompt file, worktree not a git worktree) | — | message |
-| 3 | Unavailable: not installed, not signed in and no `GEMINI_API_KEY`, or `jq`/`git`/`timeout` missing | — | reason + install / sign-in hint |
-| 4 | Run failed: timeout, nonzero `agy` exit, zero or several `result` events, `status != SUCCESS`, empty response, no verdict line, unparsable output, settings > 100 KiB | — | reason, `error` field, last 40 stderr lines |
-| 5 | Worktree changed during the run | — | `review-agy: worktree changed during the review run` + the differing fingerprint entries |
+| 2 | Usage error (unknown or missing option, unreadable prompt file, worktree not a git worktree, invalid `--meta-file`) | — | message |
+| 3 | Unavailable: not installed, not signed in and no `GEMINI_API_KEY`, or `jq`/`git`/`timeout`/`sha256sum`/`find` missing | — | reason + install / sign-in hint |
+| 4 | Run failed: timeout (124 or 137), nonzero `agy` exit, not exactly one `init` event with `permission_mode` `request-review`, not exactly one `result` event, `status != SUCCESS`, empty response, no complete verdict line, unparsable output, settings > 100 KiB, or the change scan could not complete | — | reason, `error` field, last 40 stderr lines |
+| 5 | Something changed inside the reviewed worktree or its git directories during the run (git fingerprint or ctime scan) | — | `worktree changed during the review run` + the changed paths (first 20) / differing fingerprint entries |
 
 **Success predicate** (exit 0 requires every item):
 
 ```
-agy_exit == 0
-  && count(stdout events where .event == "result") == 1
-  && result.status == "SUCCESS"
-  && (result.response | gsub("^\\s+|\\s+$"; "")) != ""
-  && result.response matches /Overall[*: ]*(APPROVE|REQUEST_CHANGES|COMMENT)/
+no path under the worktree or its git directories has ctime newer than the marker
   && fingerprint_after == fingerprint_before
+  && agy_exit not in {124, 137}
+  && count(stdout events where .event == "result") == 1
+  && count(stdout events where .event == "init") == 1
+  && init.permission_mode == "request-review"
+  && agy_exit == 0
+  && result.status == "SUCCESS"
+  && result.response contains a non-whitespace character
+  && some line of result.response matches
+       ^\s*[*_]*\s*Overall\s*[*_]*\s*:\s*[*_]*\s*(APPROVE|REQUEST_CHANGES|COMMENT)\s*[*_]*\s*$
 ```
 
-Lines on stdout that are not JSON are ignored when counting (`jq -R 'fromjson? | …'`). If the fingerprint check fails, the result is exit 5 whatever the run reported.
+The verdict check is a **complete line**: apart from Markdown emphasis and whitespace, the line is exactly `Overall: <value>`. A substring elsewhere in a line does not count. Lines on stdout that are not JSON are ignored when counting events. The change check runs first, so a change means exit 5 whatever the run reported. A scan that cannot complete means exit 4. After the metadata is written, the scan runs once more as the last check.
 
 **Metadata JSON** (`--meta-file`):
 
 ```json
-{"reviewer":"agy","auth":"account","model":"default","effort":"default",
+{"reviewer":"agy","auth":"account","model":"default","effort":"inherited",
  "status":"SUCCESS","conversation_id":"…","worktree_unchanged":true}
 ```
 
 **Artifact label** in `docs/review/#N/review.md`:
 
 ```
-Antigravity CLI (model: <label> (configured) | default, reasoning effort: default)
+Antigravity CLI (model: <label> (configured) | default, reasoning effort: inherited)
 ```
 
 **`setup_agy` log lines**
@@ -173,7 +180,9 @@ Antigravity CLI (model: <label> (configured) | default, reasoning effort: defaul
 | Installed | `  - Antigravity CLI installed: <path>` + guidance (+ PATH note) |
 | No `curl`/`wget` | `  [WARN] Neither curl nor wget found. Skipping Antigravity CLI installation.` + manual hint |
 | Download failed | `  [WARN] Could not download the Antigravity CLI installer from <url>` + manual hint |
-| Installer failed or timed out | `  [WARN] The Antigravity CLI installer failed (exit <n>)` + manual hint |
+| Installer failed | `  [WARN] The Antigravity CLI installer failed (exit <n>)` + manual hint |
+| Installer timed out (124 or 137) | `  [WARN] The Antigravity CLI installer did not finish within <n>s` + manual hint |
+| No `timeout` | `  [WARN] timeout not found. Skipping Antigravity CLI installation.` + manual hint |
 | Binary missing after install | `  [WARN] agy was not found at <path> after installation` + manual hint |
 
 The manual hint is `  Install manually later: curl -fsSL https://antigravity.google/cli/install.sh | bash`.

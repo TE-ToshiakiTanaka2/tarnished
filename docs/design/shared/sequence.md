@@ -133,7 +133,7 @@ sequenceDiagram
         SA-->>Post: already installed + sign-in guidance, return 0
     else needs install
         SA->>SA: curl/wget AGY_INSTALLER_URL to a temp file (60 s)
-        SA->>Inst: timeout 600 bash installer (into ~/.local/bin, no sudo)
+        SA->>Inst: timeout --kill-after=30 600 bash installer (124 or 137 = timeout) (into ~/.local/bin, no sudo)
         Inst->>Inst: sha512 verify, copy binary, agy install || true (CLI creates ~/.gemini state)
         Inst-->>SA: exit status
         SA-->>Post: installed + guidance, or [WARN] + manual hint, return 0
@@ -401,21 +401,21 @@ sequenceDiagram
         Claude-->>Dev: review summary + applied fixes
     else agy row selected (#336)
         Claude->>Runner: --probe (availability for every rung)
-        Runner->>Agy: timeout 20 agy models (else GEMINI_API_KEY → api-key)
+        Runner->>Agy: timeout --kill-after=5 20 agy models (else GEMINI_API_KEY → api-key)
         alt probe exit 3
             Runner-->>Claude: not installed / not signed in
             Claude-->>Dev: row unavailable, explicit flag stops with the hint, otherwise the ladder falls through
         else probe exit 0
             Claude->>Claude: collect git diff + design.md + issue Requirements, write prompt to a temp file
             Claude->>Runner: --worktree ISSUE_WORKTREE --prompt-file --meta-file
-            Runner->>Runner: session settings (saved rules + deny write/command/mcp/url), fingerprint F1
+            Runner->>Runner: session settings (saved rules + deny write/command/mcp/url), scan roots (worktree + git dirs), fingerprint F1, change-scan marker
             Runner->>Agy: one stream-json user line on stdin, --settings, --disable-slash-commands (timeout)
             Agy-->>Runner: NDJSON events incl. one result {status, response}
-            Runner->>Runner: fingerprint F2, then the success predicate
+            Runner->>Runner: ctime scan + fingerprint F2, then the success predicate (one init with request-review, one SUCCESS result, complete Overall line)
             alt exit 0
-                Runner-->>Claude: response + meta (model label configured or default, effort default)
-                Claude->>Claude: save review.md with "Antigravity CLI (model: …, reasoning effort: default)"
-            else exit 4 (run failed) or 5 (worktree changed)
+                Runner-->>Claude: response + meta (model label configured or default, effort inherited)
+                Claude->>Claude: save review.md with "Antigravity CLI (model: …, reasoning effort: inherited)"
+            else exit 4 (run failed) or 5 (changed inside the worktree or git dirs)
                 Runner-->>Claude: reason
                 Claude-->>Dev: failed external run, never saved, show error output and offer the Claude-native fallback
             end

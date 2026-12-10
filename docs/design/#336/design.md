@@ -6,7 +6,10 @@ Tarnished generates devcontainer projects for AI coding agents. #335 replaced th
 
 Settled inputs (not reopened here): id and flag `agy`, display "Antigravity CLI"; `dual` is not extended to `agy`; authentication is guidance text only, with no writes under `~/.gemini` and no persistent volume; no Gemini model ID in any distributed file; no `GEMINI.md`, `.agents/workflows/` or `.agents/rules/`; this repository's devcontainer dogfoods `agy` as it does Codex; Claude assets are always installed, including when `agy` is primary.
 
-`agy` is closed-source, self-updating and cannot be pinned, and nothing signed-in could be observed while designing. Every external fact used below carries an evidence level from [research.md](research.md) (**verified-by-run**, **verified-by-help**, **documented-only**). Wherever the design depends on a documented-only behaviour, that behaviour can only make a review **fail**, never pass (§D5 "Fail-safe rule"). Where the issue body and the sources disagree, the sources win (research.md, "Contradictions").
+`agy` is closed-source, self-updating and cannot be pinned, and nothing signed-in could be observed while designing. Every external fact used below carries an evidence level from [research.md](research.md) (**verified-by-run**, **verified-by-help**, **documented-only**). The design treats documented-only behaviour defensively, but not every such behaviour is backstopped (§D5 "Fail-safe rule"):
+
+- **Inside the worktree and its git directories.** The runner detects any change independently of `agy`, and a changed run is never reported as a review.
+- **Outside those trees.** Writes to other paths and network access are prevented only by `agy`'s own permission rules. Those rules are documented-only and stay unverified until checklist M7 is run. Where the issue body and the sources disagree, the sources win (research.md, "Contradictions").
 
 ### Requirement trace
 
@@ -109,8 +112,8 @@ The row is appended after `codex`, so definition order (help, prompt, default re
   "reviewer": "agy",
   "auth": "account | api-key",
   "model": "<label> (configured) | default",
-  "effort": "default",
-  "status": "SUCCESS | <agy status> | TIMEOUT | NO_RESULT | WORKTREE_CHANGED | UNAVAILABLE",
+  "effort": "inherited",
+  "status": "SUCCESS | <agy status> | ERROR | TIMEOUT | NO_RESULT | WORKTREE_CHANGED | UNAVAILABLE",
   "conversation_id": "<id or empty>",
   "worktree_unchanged": true
 }
@@ -181,9 +184,9 @@ The `agy` plugin inserts its block with `post_sh_add_block "$post_sh" "$(agent_p
 `setup_agy` flow:
 
 1. If `$HOME/.local/bin/agy` is executable, or `command -v agy` succeeds → print `already installed` with the path, print the guidance, `return 0`. Presence is tested with `-x` and `command -v` only; **`agy` is never executed** (not even `--version`), because any run creates `~/.gemini` state (verified-by-run).
-2. If neither `curl` nor `wget` exists → `[WARN]` + manual hint, `return 0`.
+2. If neither `curl` nor `wget` exists, or `timeout` is missing → `[WARN]` + manual hint, `return 0`.
 3. Download `${AGY_INSTALLER_URL:-https://antigravity.google/cli/install.sh}` into a `mktemp` file (`curl -fsSL --max-time 60` / `wget -q -T 60`). On failure → `[WARN] Could not download the Antigravity CLI installer from <url>` + manual hint, `return 0`.
-4. Run `timeout 600 bash "$installer"` with no arguments (default target `~/.local/bin`). On a nonzero exit (including 124 from `timeout`) → `[WARN]` + manual hint, `return 0`. The temp file is removed on every path.
+4. Run `timeout --kill-after=30 600 bash "$installer"` with no arguments (default target `~/.local/bin`): SIGTERM at 600 s, SIGKILL 30 s later. A nonzero exit is a `[WARN]` + manual hint and `return 0`; 124 and 137 both count as timeouts. The temp file is removed on every path.
 5. If `$HOME/.local/bin/agy` is still not executable → `[WARN]` + hint, `return 0`.
 6. Print `Antigravity CLI installed`, then the guidance (FR-6), then a PATH note when `~/.local/bin` is not on the current PATH ("open a new terminal; the devcontainer adds it through remoteEnv").
 
@@ -231,8 +234,8 @@ Rows of the reviewer table, in table order: `codex`, `agy`, `claude`. The `agy` 
 | Kind | external CLI |
 | Availability | `bash .claude/scripts/review-agy.sh --probe` exits 0 (binary present **and** signed in or `GEMINI_API_KEY` set) |
 | Invocation | Phase 3D: `review-agy.sh --worktree … --prompt-file … --meta-file …` |
-| Model / effort source | `~/.gemini/antigravity-cli/settings.json :: model` as `<label> (configured)`, else `default`; effort `default` (no documented settings key; `--effort` is not passed) |
-| Artifact label | `Antigravity CLI (model: <label (configured) \| default>, reasoning effort: default)` |
+| Model / effort source | `~/.gemini/antigravity-cli/settings.json :: model` as `<label> (configured)`, else `default`; effort `inherited` (`agy`'s own session setting, not resolved by the runner; no documented settings key; `--effort` is not passed) |
+| Artifact label | `Antigravity CLI (model: <label (configured) \| default>, reasoning effort: inherited)` |
 | When unavailable | Not installed: `curl -fsSL https://antigravity.google/cli/install.sh \| bash`, or rebuild with `--agy`. Not signed in: run `agy` once and sign in, or export `GEMINI_API_KEY` |
 
 **The ladder and its rules are unchanged.** The `agy` row goes through exactly the rules the `codex` row uses:
@@ -252,15 +255,27 @@ The shared failed-run rule is not changed for any row.
 
 Run sequence (`review-agy.sh`, run from the session's project root, not from the diff under review):
 
-1. Resolve the binary (`command -v agy`, else `$HOME/.local/bin/agy`). Check that `jq`, `git` and `timeout` exist. Run the probe (§D5).
+1. Resolve the binary (`command -v agy`, else `$HOME/.local/bin/agy`). Check that `jq`, `git`, `timeout`, `sha256sum` and `find` exist. Validate `--meta-file`. Run the probe (§D5).
 2. Build the session settings (shape above) with `jq` from the user's saved `~/.gemini/antigravity-cli/settings.json` (read only; unreadable or invalid → no user rules).
-3. Record the worktree fingerprint F1.
+3. Resolve the scan roots: the worktree, `git rev-parse --absolute-git-dir` and `--git-common-dir`, without nesting. Record the git fingerprint F1.
 4. Write one NDJSON line `{"event":"user","message":{"content":<prompt file>}}` with `jq -nc --rawfile` into a temp file outside the worktree.
-5. Run from the worktree, with stdin from that file (so stdin closes after the one turn):
+5. Create the change-scan marker outside the scanned trees, and wait until the filesystem clock has moved past its timestamp. It is the last thing created before `agy` starts.
+6. Run from the worktree, with stdin from that file (so stdin closes after the one turn):
    `timeout --kill-after=30 <t> agy --input-format stream-json --output-format stream-json --disable-slash-commands --settings "<json>"`
-6. Record fingerprint F2. If F2 ≠ F1 → exit 5 (`WORKTREE_CHANGED`), list the changed entries, and keep no response, whatever the run reported.
-7. Success predicate (all required): `agy` exit 0 (not 124/137); exactly one `result` event in stdout; `status == "SUCCESS"`; `response` non-empty after trimming; `response` contains a verdict line (`Overall` followed by `APPROVE`, `REQUEST_CHANGES` or `COMMENT`). Otherwise exit 4 with the reason, the `error` field, and the tail of stderr.
-8. On success print `response` to stdout and write the metadata.
+7. Change check:
+   - Metadata scan: every file or directory under the scan roots whose ctime is newer than the marker.
+   - Fingerprint F2, compared with F1.
+   - Any change → exit 5 (`WORKTREE_CHANGED`): list the changed entries and keep no response, whatever the run reported.
+   - A scan that cannot complete (for example, an unreadable directory) → exit 4.
+8. Success predicate (all required; otherwise exit 4 with the reason, the `error` field and the tail of stderr):
+   - `agy` exit is not 124/137 (timeout);
+   - exactly one `result` event;
+   - exactly one `init` event, whose `permission_mode` is `request-review`;
+   - `agy` exit 0;
+   - `status == "SUCCESS"`;
+   - `response` non-empty after trimming;
+   - `response` contains a **complete verdict line**: a line that, apart from Markdown emphasis (`*`, `_`) and surrounding whitespace, is exactly `Overall: <APPROVE|REQUEST_CHANGES|COMMENT>`. A substring elsewhere in a line does not count.
+9. On success, write the metadata (atomically), run the metadata scan once more (the last check, after every write the runner makes), then print `response` to stdout.
 
 ### 7. Role rule
 
@@ -278,9 +293,10 @@ Unchanged. It already names agents by CLI command (`claude`, `codex`, …) and r
 | Missing credentials at container start | Nothing checks credentials at start; the guidance is printed, and `post.sh` is unaffected |
 | `review-agy.sh` missing (older project not yet refreshed) | Row unavailable; hint "run ./setup.sh --refresh" |
 | Probe: not installed / not signed in and no key | Exit 3: the row is unavailable (the shared ladder applies: an explicit `--agy` stops with the row's hint, otherwise resolution falls through); never starts a headless run (avoids the ~61 s hang) |
-| Run: timeout, nonzero exit, no or several `result` events, non-`SUCCESS` status, empty response, no verdict line, unparsable output | Exit 4: a failed external run, never saved as a review; the shared rule "show error output, then offer the Claude-native fallback" applies |
-| Worktree changed during the run | Exit 5: a failed external run, never saved, listing the changes for the user to inspect; never auto-reverted; the same shared rule applies |
+| Run: timeout (124 or 137), nonzero exit, not exactly one `init` event with `permission_mode` `request-review`, no or several `result` events, non-`SUCCESS` status, empty response, no complete verdict line, unparsable output, or the change scan could not complete | Exit 4: a failed external run, never saved as a review; the shared rule "show error output, then offer the Claude-native fallback" applies |
+| Anything changed inside the worktree or its git directories during the run (git fingerprint or ctime scan) | Exit 5: a failed external run, never saved, listing the changes for the user to inspect; never auto-reverted; the same shared rule applies |
 | Settings JSON larger than 100 KiB (huge user permission lists) | Exit 4 `settings too large`; the argv limit would fail anyway |
+| `--meta-file` is a symlink, not a regular file, in a missing directory, or inside the worktree or its git directories | Exit 2 (usage error) before any run |
 | `.agents/mcp_config.json` edited by the user in an `agy` project | Refresh contract: backed up, then replaced (as for `.codex/config.toml`); documented |
 | `.agents/mcp_config.json` written by the user in a project that never selected `agy` | Untouched byte-for-byte: `agy` is not enabled (file presence is not evidence), so the row is skipped. No backup, no state entry (§D7 "Agent evidence") |
 | `.agents/mcp_config.json` not loaded by `agy` (conflicting docs) | context7 is optional; skills fall back to built-in search (existing MCP fallback rule) |
@@ -355,17 +371,19 @@ The skill descriptions and bodies are unchanged. Their sizes are far below `agy`
 
 **Prompt delivery.** `-p` cannot carry a review prompt (argv, 128 KiB; C1). The prompt is sent as one stream-json `user` message on stdin: `--input-format stream-json` (verified-by-help) with `--output-format stream-json` (required by it). The message shape is documented-only and guarded by the success predicate.
 
-**Read-only layers**, from the strongest documented guarantee to the verified backstop:
+**Read-only layers.** Layers 1–5 are `agy`'s own permission rules (they prevent). Layers 6–9 are the runner's independent checks (they detect or bound):
 
 | Layer | Mechanism | Guarantee | Evidence |
 | --- | --- | --- | --- |
-| 1 | Session `permissions.deny`: `write_file(*)`, `command(*)`, `mcp(*)`, `read_url(*)`, `execute_url(*)` | Deny > ask > allow, and deny "applies in every mode": no file write, shell command, MCP tool or web access, whatever the user's saved mode and allow rules | documented-only |
+| 1 | Session `permissions.deny`: `write_file(*)`, `command(*)`, `mcp(*)`, `read_url(*)`, `execute_url(*)` | Deny > ask > allow, and deny "applies in every mode": no file write, shell command, MCP tool or web access, whatever the user's saved mode and allow rules. The **only** layer that covers paths outside the worktree and network access | documented-only (unverified, checklist M7) |
 | 2 | `agentMode: ""` (default mode) and `toolPermission: "request-review"` | Writes and commands need approval, which a headless run cannot obtain → soft-denied. Prevents the `auto` default of v1.5.7+ | documented-only |
 | 3 | `allowNonWorkspaceAccess: false` | No reads or edits outside the worktree | documented-only |
 | 4 | `--disable-slash-commands` + `disableSlashCommands` | A prompt line starting with `/` is not expanded into a skill or command | verified-by-help |
 | 5 | Never `--dangerously-skip-permissions`; no `--mode`; settings session-only (never saved) | No layer above is disabled; the user's saved settings are untouched | verified-by-help / verified-by-run (session-only) |
-| 6 | Worktree fingerprint before/after | A change to HEAD, refs, the index, tracked contents, untracked files, or the set of ignored entries is detected → exit 5 | verified (git, local) |
-| 7 | Outer `timeout` (default 1800 s) | A run that hangs (trust prompt, `WAITING`, network) ends and is reported failed | verified (coreutils) |
+| 6 | `init` event check: exactly one, with `permission_mode == "request-review"` | A run that did not start under the requested permission mode (for example, because a session setting was ignored) is a failed run → exit 4 | runner (local); `init` shape documented-only, so a mismatch can only fail a run |
+| 7 | Git fingerprint before/after | A change to HEAD, refs, the index, tracked contents, untracked files, or the set of ignored entries → exit 5 | runner (git, local) |
+| 8 | Metadata (ctime) scan of the worktree and its git directories (`--absolute-git-dir`, `--git-common-dir`) against a marker created just before the run | Any file or directory whose status-change time is newer than the marker → exit 5. This covers content changes inside already-ignored files, `.git/config` and other git-internal writes, and deletions (through the parent directory's ctime). A scan that cannot complete → exit 4 | runner (local) |
+| 9 | Outer `timeout --kill-after=30` (default 1800 s) | A run that hangs (trust prompt, `WAITING`, network) ends and is reported failed (124 or 137) | runner (coreutils) |
 
 The user's saved `allow` / `ask` / `deny` lists are copied into the session object. It is not documented whether a `--settings` `permissions` object replaces or merges with the saved one, so copying keeps the user's own deny rules in force either way. Their allow rules cannot override layer 1.
 
@@ -381,27 +399,46 @@ Rejected mechanisms: **plan mode** only prepends `/plan` and is not enforced. It
 - sha256 of every untracked, non-ignored file
 - `git status --porcelain=v1 -z --ignored=traditional --untracked-files=normal`, which lists ignored entries at directory granularity
 
-Limit: a content change inside a file or directory that was **already ignored** is not detected; hashing `node_modules`/`target` would be unbounded. Layer 1 covers that case. A detected change is reported, never reverted: reverting could destroy the user's concurrent work.
+The fingerprint does not hash the contents of already-ignored paths, because hashing `node_modules`/`target` would be unbounded. The metadata scan (layer 8) covers them by ctime instead.
+
+**What the runner's checks detect, and their limits:**
+
+- **Covered.** Any change inside the reviewed worktree and its git directories is detected, independently of `agy`.
+- **Not covered.**
+  - Effects outside those trees are not detected: writes to other paths, and network access. They are prevented only by layers 1–3, which are documented-only and unverified until checklist M7 is run.
+  - Any other process touching those trees during the run (for example, an editor's git integration) makes the run fail with exit 5. This is a false failure, never a false pass.
+  - A process with root privileges could reset ctimes. An unprivileged process cannot.
+
+A detected change is reported, never reverted: reverting could destroy the user's concurrent work.
 
 **Availability probe** (`--probe`; also step 1 of a run):
 
 1. Binary: `command -v agy`, else `$HOME/.local/bin/agy` if executable. Absent → unavailable (`not installed`).
-2. `timeout 20 agy models </dev/null`. **Account** when it exits 0, prints non-empty stdout, and the combined output does not match `sign in` (case-insensitive). The text check means the probe does not depend on the unrecorded signed-out exit code.
+2. `timeout --kill-after=5 20 agy models </dev/null`. A timeout (exit 124 or 137) is reported, and the probe continues with step 3. **Account** when it exits 0, prints non-empty stdout, and the combined output does not match `sign in` (case-insensitive). The text check means the probe does not depend on the unrecorded signed-out exit code.
 3. Else, if `GEMINI_API_KEY` is non-empty → **api-key** (the run adds `modelProvider: "gemini"`; verified-by-run that this selects the API within ~1 s).
 4. Else unavailable (`not signed in`).
 
 A headless review run is never started without step 2 or 3 succeeding. That avoids the ~61 s OAuth wait (C3).
 
-**Model and effort.** `agy` has no repository-level config, and its result carries no model field. The runner passes neither `--model` nor `--effort` (NFR-1; `agy`'s default applies). It records the saved `model` label as `<label> (configured)` when non-empty, else `default`. Following `execution.md`, unverified settings are labelled as configured, not resolved. Effort is recorded as `default`: no settings key for effort is documented, and nothing is passed.
+**Model and effort.** `agy` has no repository-level config, and its result carries no model field. The runner passes neither `--model` nor `--effort` (NFR-1; `agy`'s default applies). It records the saved `model` label as `<label> (configured)` when non-empty, else `default`. Following `execution.md`, unverified settings are labelled as configured, not resolved. Effort is recorded as `inherited`: `agy`'s own session setting applies, the runner does not resolve it (no settings key for effort is documented), and nothing is passed.
+
+**Metadata file.** `--meta-file` must be a regular, non-symlink path outside the worktree and its git directories; otherwise the run fails with exit 2 before anything runs. It is written atomically: a temporary file in the same directory, then `mv -T`, which replaces a destination symlink created later rather than following it.
 
 **Workspace trust.** Tarnished does not pre-set `trustedWorkspaces`. Trusting the reviewed worktree on the user's behalf would load the branch's own workspace customizations, such as hooks, into the reviewer. If `agy` asks for trust in a headless run, the run fails or times out and is reported as failed (checklist M9).
 
-**Fail-safe rule (NFR-3).** Every documented-only fact above is used only so that its failure causes a reported failure:
+**Fail-safe rule (NFR-3).** For the **result** of a review, every documented-only fact is used only so that its failure causes a reported failure:
 
 - If the input shape is wrong, there is no `SUCCESS` result → exit 4.
-- If a deny rule is ignored, the write is caught by the fingerprint → exit 5.
+- If the permission-mode setting is ignored, the `init` check fails → exit 4.
 - If the mode or trust setting is ignored or hangs, the outer timeout applies → exit 4.
-- If the response is not a review, the verdict check fails → exit 4.
+- If the response is not a review, the complete-verdict-line check fails → exit 4.
+- If a deny rule is ignored and something inside the worktree or its git directories changes, the fingerprint or the metadata scan catches it → exit 5.
+
+For **effects**, the rule is narrower:
+
+- Inside the reviewed worktree and its git directories, every change is detected.
+- Outside those trees, writes to other paths and network access are prevented only by `agy`'s documented-only permission rules (layers 1–3), and no runner check backs them up.
+- Whether those rules hold is exactly what checklist M7 must establish. Until it is run, that protection is unverified and is documented as such in `docs/setup.md` (§D9).
 
 A review counts only when every check passes. A failed `agy` run is never saved as a review artifact. `/review` handles it with the shared failed-run rule (Data Flow §6).
 
@@ -508,7 +545,7 @@ The workspace profile stays the unrendered template mirror, so the workspace upd
 
 ### Performance
 
-The probe adds one `agy models` call (≤ 20 s cap) per review resolution. The fingerprint hashes tracked diffs and untracked files only. `setup_agy` downloads once per container create, and costs nothing when `agy` is present.
+The probe adds one `agy models` call (≤ 20 s cap, plus a 5 s kill grace) per review resolution. The fingerprint hashes tracked diffs and untracked files only. The ctime scan reads metadata, never contents, but it does walk every entry under the worktree and its git directories, including large ignored trees such as `node_modules`. It runs twice per review. `setup_agy` downloads once per container create, and costs nothing when `agy` is present.
 
 ## Decisions settled at design review (round 0)
 

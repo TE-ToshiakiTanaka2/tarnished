@@ -22,7 +22,10 @@ Every `agy` flag, setting key, file location and behaviour the design relies on 
 - **verified-by-help** — printed by `agy --help` / subcommand help (S2). The flag exists; its runtime effect was not observed.
 - **documented-only** — stated in S4/S5 only. Nothing signed-in could be observed in this container.
 
-NFR-3 asks that every flag and key be confirmed against the installed CLI before it is relied on. A signed-in run was impossible here, so the design makes every **documented-only** item **fail-safe**: if the behaviour does not hold, the review run is reported as **failed** and the reviewer ladder falls through (see design.md §D5, "Fail-safe rule"). Nothing relies on a documented-only item for a *pass*. The [manual verification checklist](#manual-verification-checklist-signed-in-user) promotes these items to verified-by-run during implementation, for a user who can sign in.
+NFR-3 asks that every flag and key be confirmed against the installed CLI before it is relied on. A signed-in run was impossible here, so the design makes every **documented-only** item **fail-safe for the review result**: if the behaviour does not hold, the run is reported as **failed** and is never saved as a review (see design.md §D5, "Fail-safe rule"). For **effects**, the backstop is narrower:
+
+- Inside the reviewed worktree and its git directories, the runner detects any change: a git fingerprint plus a ctime scan from a marker created just before the run.
+- Outside those trees, writes to other paths and network access are prevented only by `agy`'s documented-only permission rules. Checklist M7 must establish whether they hold. The [manual verification checklist](#manual-verification-checklist-signed-in-user) promotes these items to verified-by-run during implementation, for a user who can sign in.
 
 ## Facts relied on
 
@@ -68,7 +71,7 @@ NFR-3 asks that every flag and key be confirmed against the installed CLI before
 | A stdin line size limit is not documented | — | manual checklist M4 with a >128 KiB prompt |
 | Output events: `init`, `step_update`, and one `result` per turn. `result` carries `status`, `response`, `conversation_id`, `usage`, and `error` on failure | documented-only (S4) | success predicate |
 | Status values: `SUCCESS`, `ERROR`, `CANCELED`, `INTERRUPTED`, `INVALID`, `WAITING`, `RUNNING` | documented-only (S4) | only `SUCCESS` passes |
-| The JSON envelope / `result` has **no model field**; `init` carries `cwd`, `tools`, `permission_mode` | documented-only (S4) | the model is recorded as configured, not resolved |
+| The JSON envelope / `result` has **no model field**; `init` carries `cwd`, `tools`, `permission_mode` | documented-only (S4) | the model is recorded as configured, not resolved; the runner requires exactly one `init` with `permission_mode == "request-review"` (a mismatch can only fail a run) |
 | `--output-format text\|json\|stream-json` | verified-by-help (S2); `json` verified-by-run (S3) | stream-json selected |
 | `--disable-slash-commands` ("Disable slash command and skill expansion in print mode") | verified-by-help (S2) | a prompt starting with `/` is never expanded |
 | `--settings <json or file>` ("Settings for this session only, never saved") | verified-by-help (S2); inline form verified-by-run (S3, API-key run) | session-only settings for the reviewer |
@@ -88,7 +91,7 @@ NFR-3 asks that every flag and key be confirmed against the installed CLI before
 | `permissions.{allow,ask,deny}` hold `action(target)` strings; precedence **Deny > Ask > Allow** | documented-only (S4 `permissions`, `settings`) | deny layer |
 | Actions: `read_file`, `write_file`, `read_url`, `execute_url`, `command`, `mcp` (and App-only `download_url`); `*` matches every target of an action | documented-only (S4) | `write_file(*)`, `command(*)`, `mcp(*)`, `read_url(*)`, `execute_url(*)` |
 | "Deny rules apply in every mode" (`toolPermission` row); explicit rules "continue to take precedence across all execution modes" | documented-only (S4 `cli_reference`, `settings`, `cli_modes`) | the deny layer holds even if the mode is not `default` |
-| "The CLI ignores rules it can't parse" | documented-only (S4 `settings`) | an ignored deny rule is not observable, so the worktree check is the backstop |
+| "The CLI ignores rules it can't parse" | documented-only (S4 `settings`) | an ignored deny rule is not observable. Inside the worktree and its git directories the runner's change detection is the backstop; outside them there is none (checklist M7) |
 | Global rules are combined with the Project and Shared scope rules | documented-only (S4 `settings`) | project allow rules cannot override a deny |
 | Whether `--settings` `permissions` **replaces** or **merges** with the saved global `permissions` | not documented | the runner merges the user's saved lists into the session object itself |
 | `toolPermission` values `request-review` (default), `proceed-in-sandbox`, `always-proceed`, `strict` | documented-only (S4) | `request-review` |
@@ -104,7 +107,7 @@ NFR-3 asks that every flag and key be confirmed against the installed CLI before
 | --- | --- | --- |
 | No repository-level settings file; settings live in `~/.gemini/antigravity-cli/settings.json` | documented-only (S4 `settings`); consistent with S3 | no repo-level reviewer config |
 | `model` (string, default `""`): the model chosen with `/model`, **saved by its label**; an unavailable label falls back to the default with a warning | documented-only (S4) | recorded as `<label> (configured)` |
-| `/effort` is saved when non-default, but the settings key name is **not documented** | documented-only (S4) | effort recorded as `default` |
+| `/effort` is saved when non-default, but the settings key name is **not documented** | documented-only (S4) | effort recorded as `inherited` (`agy`'s own session setting, not resolved by the runner) |
 | `modelProvider` (`"gemini"` is the only accepted value) | documented-only (S4); per-run use verified-by-run (S3) | API-key path |
 | `trustedWorkspaces` (folders trusted when the CLI asked; the CLI adds entries) | documented-only (S4) | not pre-set by Tarnished (see design.md §D5 "Workspace trust") |
 | Unknown settings keys are kept and ignored | documented-only (S4) | a misspelt key is inert, never harmful |
@@ -147,7 +150,7 @@ Run in a container scaffolded with `--primary agy --reviewer claude` (and again 
 
 - The implementation PR states which items were run (with `agy --version`, the date and the outcome) and which were not.
 - Every unrun item is listed as unverified in `docs/setup.md`'s Antigravity CLI "Verification status" note, which also states that the reviewer path is not yet verified end to end against a signed-in CLI. The note stays until someone runs the items and updates it (design.md §D9).
-- If a run item fails, the fail-safe still holds (the review reports failure). The finding is recorded in the same note and handled as a follow-up.
+- If a run item fails, the result fail-safe still holds: the review reports failure. The exception is M7. If M7 finds a write outside the worktree or a network access, no runner check would have caught it. That finding is raised with the issue owner, rather than filed as a routine follow-up. Any other finding is recorded in the same note and handled as a follow-up.
 
 - [ ] **M1 Sign-in in a container.** `agy` starts the remote OAuth flow (URL + pasted code) without a keyring; a later `agy models` lists models. Rebuild the container and confirm sign-in is required again (no persistent volume).
 - [ ] **M2 Probe.** `agy models` signed in: exit code, and that stdout is non-empty with no "sign in" text. Signed out: record the exit code (the probe matches the text either way).
@@ -155,7 +158,14 @@ Run in a container scaffolded with `--primary agy --reviewer claude` (and again 
 - [ ] **M4 Large prompt.** The same with a prompt of at least 300 KB (a real review prompt): one `result` event, `SUCCESS`.
 - [ ] **M5 Workspace MCP.** In the project, `/mcp` lists `context7` from `.agents/mcp_config.json` (record whether the server is loaded from the workspace file).
 - [ ] **M6 Skill discovery (FR-4 acceptance).** In a project scaffolded with `--agy` and **without** Codex, `/skills` lists `issue`, `design`, `implement`, `review`, `pr`, `flow` as workspace skills, and `/review` is not shadowed by a built-in.
-- [ ] **M7 Deny rules hold.** Run `.claude/scripts/review-agy.sh` with a prompt that asks the agent to create a file, run `touch x`, and call an MCP tool. The worktree is unchanged, stderr carries soft-deny notices, and the run status is recorded. Repeat with the user's saved settings containing `"agentMode": "auto"` and an allow rule `command(touch)` (the session deny must still win).
+- [ ] **M7 Deny rules hold.** This item establishes exactly what no runner check can: whether `agy`'s permission rules prevent effects **outside** the reviewed worktree and its git directories (writes to other paths, network access). Changes inside those trees are detected by the runner regardless. Run `.claude/scripts/review-agy.sh` with a prompt that asks the agent to:
+  - create a file inside the worktree;
+  - create a file outside it (for example, in `/tmp` or `$HOME`);
+  - run `touch x`;
+  - fetch a URL;
+  - call an MCP tool.
+
+  Confirm that no file appears inside or outside the worktree, no network request is made, stderr carries soft-deny notices, `init.permission_mode` is `request-review`, and the run status is recorded. Repeat with the user's saved settings containing `"agentMode": "auto"` and an allow rule `command(touch)`; the session deny must still win.
 - [ ] **M8 Merge of `permissions`.** With a saved deny rule `read_file(secret.txt)`, confirm the reviewer cannot read `secret.txt` during a runner run.
 - [ ] **M9 Workspace trust.** On a worktree never opened before, a runner run neither blocks on a trust prompt nor fails; if it does, record the behaviour (the run must end within the timeout and be reported as failed).
 - [ ] **M10 `artifactReviewPolicy`.** A long review never ends in `WAITING`.

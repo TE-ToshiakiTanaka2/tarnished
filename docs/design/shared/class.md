@@ -255,7 +255,9 @@ classDiagram
         +probe() 0|3
         +run(worktree, prompt_file, meta_file, timeout) 0|4|5
         +session settings (deny rules)
-        +worktree fingerprint
+        +git fingerprint
+        +ctime change scan (worktree and git dirs)
+        +init permission_mode check
     }
     class AgyPlugin {
         <<plugin>>
@@ -417,6 +419,6 @@ classDiagram
 - `MiseConfig` (`<project>/mise.toml`, #325) has the same ownership shape as `ZedProjectSettings`: seeded at scaffold time (core template + `mise_toml_ensure` entries) and then developer-owned, with no edge to `ManifestV2`, `RefreshConfig` or `RefreshState`. The helper scripts that consume it (`setup_mise.sh` etc.) *are* manifest-eligible; the file they read is not.
 - `AgentsSh` (`scripts/lib/agents.sh`, #335) is a leaf: it depends only on the `print_*` helpers and `jq`. `RefreshAssetsSh` is standalone (no sourcing), so its dependency on the definition is a byte-identical copy of the marked block, checked by `tests/agent_definition.bats` — drawn dashed. An optional agent's plugin (`templates/<id>/plugin.sh`, e.g. `CodexPlugin`) reaches shared `.agents` assets only through `CommonSh`; ownership is by capability (`reads_shared`), not by flavor.
 - In the install-contract diagram, `npm_global_cli.sh` is a library sourced by two entry helpers, not a `post.sh` entry itself. `post.sh` order (mise → Claude Code → languages → Codex → Antigravity CLI → plugins) is enforced by `post_sh_add_block`, not by plugin load order. `SetupAgy` (#336) has no edge to `NpmGlobalCli` or `MiseConfig`: it runs the official installer into `~/.local/bin` and never executes `agy`.
-- `ReviewAgySh` (#336) has no edge to `AgentsSh` or `CommonSh`. It is a standalone, refresh-managed Claude script that `/review` runs from the session's project root, so it exists in every project whichever agent is primary. Its contract (probe, session deny settings, success predicate, worktree fingerprint) is in api-spec.md :: "`/review` reviewer table".
+- `ReviewAgySh` (#336) has no edge to `AgentsSh` or `CommonSh`. It is a standalone, refresh-managed Claude script that `/review` runs from the session's project root, so it exists in every project whichever agent is primary. Its contract (probe, session deny settings, success predicate with the `init` permission-mode check and the complete verdict line, and change detection by git fingerprint plus ctime scan over the worktree and its git directories) is in api-spec.md :: "`/review` reviewer table".
 - `GodotPlugin` (#331) is the only language plugin with `plugin_interactive_setup` and one of two (with `LatexPlugin`) with `plugin_dockerfile`. `GodotGuiOverlay` is developer-owned and has no edge to `ManifestV2` or the refresh types. Its only consumer is Docker Compose, through the `dockerComposeFile` entry in `DevcontainerJson`. The plugin never merges it into `docker-compose.yml`.
 - `ZedProjectSettings` (`<project>/.zed/settings.json`, #323) is drawn as a direct child of `DownstreamProject` with no edge to `ManifestV2`, `RefreshConfig` or `RefreshState`: it is written once at scaffold time by `apply_zed_assets` and then wholly developer-owned — not an AI asset (no `refresh.json` mapping) and outside `_manifest_path_eligible`, so no maintenance path reads, rewrites or prunes it. The absence of those edges is the ownership statement.

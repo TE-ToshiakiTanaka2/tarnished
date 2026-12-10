@@ -100,7 +100,7 @@ Step 5 needs the definition row (the parity block). Step 3's plugin needs `agent
 - Successful install: the mock installer creates `$HOME/.local/bin/agy`; output includes "installed", the Google sign-in line, the `GEMINI_API_KEY` + `modelProvider` line and the rebuild note; return 0.
 - Download failure (missing `file://` path): `[WARN]` + manual hint; return 0.
 - Installer exits 1: `[WARN] … failed (exit 1)`; return 0.
-- Installer hangs: with the timeout shortened through a test seam, or a `timeout` mock that returns 124: `[WARN]`; return 0.
+- Installer hangs: with the timeout shortened through a test seam (`timeout --kill-after` is used, and 124 and 137 both count as a timeout): `[WARN] … did not finish within`; return 0. `timeout` missing: `[WARN]`; return 0.
 - Installer succeeds but no binary: `[WARN] agy was not found`; return 0.
 - Neither `curl` nor `wget` (PATH stripped): `[WARN]`; return 0.
 - Across all cases: the `sudo` mock never runs; the `agy` mock never runs; `$HOME/.gemini` does not exist afterwards; temp files are removed.
@@ -111,11 +111,11 @@ Step 5 needs the definition row (the parity block). Step 3's plugin needs `agent
 - Argv: contains `--input-format stream-json --output-format stream-json --disable-slash-commands --settings`, and none of `-p`, `--mode`, `--model`, `--effort`, `--dangerously-skip-permissions`.
 - Settings: the five deny rules are present. The user's saved allow, ask and deny rules are carried over. `agentMode` is `""`. `modelProvider` is present only on the api-key path. The saved settings file is byte-identical after the run.
 - Stdin: exactly one line; it parses as JSON; `.message.content` equals the prompt file byte for byte, including a 300 KB prompt with quotes, backslashes and newlines.
-- Success: `result` with `SUCCESS` and `**Overall**: APPROVE` → exit 0, stdout equals the response, meta `model: "default"`, `effort: "default"`. With a saved `model` label → `"<label> (configured)"`.
-- Failure cases, each exit 4: `status: "ERROR"`; `status: "WAITING"`; empty response; whitespace-only response; no verdict line; no `result` event; two `result` events; `agy` exits 1 with a `SUCCESS` result; non-JSON garbage only; timeout (`--timeout 1`, mock sleeps).
-- Worktree change, each exit 5 even when the mock reports `SUCCESS`: the mock writes an untracked file; modifies a tracked file; stages a change; creates a commit; creates a new ignored directory.
+- Success: one `init` with `permission_mode: "request-review"`, one `result` with `SUCCESS` and a line `**Overall**: APPROVE` → exit 0, stdout equals the response, meta `model: "default"`, `effort: "inherited"`. With a saved `model` label → `"<label> (configured)"`.
+- Failure cases, each exit 4: `status: "ERROR"`; `status: "WAITING"`; empty response; whitespace-only response; no complete verdict line (including a verdict only as a substring inside a longer line); no `init` event; two `init` events; `init.permission_mode` other than `request-review`; no `result` event; two `result` events; `agy` exits 1 with a `SUCCESS` result; non-JSON garbage only; timeout (`--timeout 1`, mock sleeps); a change scan that cannot complete (an unreadable directory in the worktree).
+- Change detected, each exit 5 even when the mock reports `SUCCESS`: the mock writes an untracked file; modifies a tracked file; stages a change; creates a commit; creates a new ignored directory; changes the content of an already-ignored file; edits `.git/config`; deletes a tracked or ignored file. The same cases for a linked worktree, whose git directories lie outside the worktree path.
 - The runner itself leaves the worktree unchanged in every case (compare `git status --porcelain --ignored`).
-- `jq` missing (PATH stripped) → 3.
+- `jq`, `sha256sum` or `find` missing (PATH stripped) → 3. Probe: `agy models` hanging past the probe deadline is bounded (`--kill-after`) and falls through to the API-key check. `--meta-file` that is a symlink, a non-regular file, in a missing directory, or inside the worktree or its git directories → 2; a valid one is written atomically and contains `effort: "inherited"`.
 
 **`tests/agent_definition.bats` (modified)**
 
