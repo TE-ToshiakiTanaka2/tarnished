@@ -1662,6 +1662,67 @@ update_gitignore() {
 }
 
 # =============================================================================
+# Shared Agent Assets (#335)
+# =============================================================================
+
+# Target of the last install_shared_agent_assets call in this run, so a
+# second agent that reads the shared assets copies nothing.
+SHARED_AGENT_ASSETS_TARGET=""
+
+# Install the vendor-neutral shared agent assets (AGENTS.md and
+# .agents/skills) when <agent_id> reads them. Every agent plugin calls this
+# unconditionally with its own id; the definition's reads_shared column
+# decides. The sources stay under templates/${SHARED_AGENT_ASSETS_SOURCE}/
+# because relocating them would freeze or delete installed skills through
+# the refresh ownership rules. Both paths are manifest-excluded.
+#
+# Usage: install_shared_agent_assets <target_dir> <agent_id> <templates_root>
+install_shared_agent_assets() {
+    local target_dir="$1" agent_id="$2" templates_root="$3"
+    [[ "$(agent_field "$agent_id" reads_shared 2>/dev/null)" == true ]] || return 0
+    [[ "$SHARED_AGENT_ASSETS_TARGET" != "$target_dir" ]] || return 0
+
+    local source_dir="${templates_root}/${SHARED_AGENT_ASSETS_SOURCE}"
+    if [[ ! -f "${source_dir}/AGENTS.md" ]] || [[ ! -d "${source_dir}/.agents/skills" ]]; then
+        print_warning "shared agent assets not found under ${templates_root}; skipping AGENTS.md/.agents/skills"
+        return 0
+    fi
+
+    print_info "Copying shared agent assets (AGENTS.md, .agents/skills)..."
+    copy_with_confirm "${source_dir}/AGENTS.md" "${target_dir}/AGENTS.md"
+    mkdir -p "${target_dir}/.agents"
+    copy_dir_with_confirm "${source_dir}/.agents/skills" "${target_dir}/.agents/skills"
+    SHARED_AGENT_ASSETS_TARGET="$target_dir"
+    print_success "Shared agent assets copied"
+}
+
+# Append the marker-guarded .agents gitignore block when <agent_id> reads the
+# shared assets. The marker and contents are unchanged from the block the
+# Codex plugin wrote before #335 (changing the marker would re-append it in
+# existing projects).
+#
+# Usage: ensure_shared_agent_gitignore <target_dir> <agent_id>
+ensure_shared_agent_gitignore() {
+    local target_dir="$1" agent_id="$2"
+    [[ "$(agent_field "$agent_id" reads_shared 2>/dev/null)" == true ]] || return 0
+
+    local gitignore="${target_dir}/.gitignore"
+    touch "$gitignore"
+    if [[ -s "$gitignore" ]] && [[ -n "$(tail -c1 "$gitignore")" ]]; then
+        echo "" >> "$gitignore"
+    fi
+    if ! grep -q "^# Codex Agent Skills (track shared workflow skills)$" "$gitignore" 2>/dev/null; then
+        {
+            echo ""
+            echo "# Codex Agent Skills (track shared workflow skills)"
+            echo ".agents/*"
+            echo "!.agents/skills/"
+            echo "!.agents/skills/**"
+        } >> "$gitignore"
+    fi
+}
+
+# =============================================================================
 # TTY Utility Functions
 # =============================================================================
 

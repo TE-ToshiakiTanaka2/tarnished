@@ -7,9 +7,9 @@ description: Run independent review for the current branch before PR creation. U
 
 ## Overview
 
-Request or perform an independent review of the current branch before PR creation. This is the Codex equivalent of Claude Code's `/review`.
+Request or perform an independent review of the current branch before PR creation. This is the `.agents` projection of Claude Code's `/review`, read by every agent that loads `.agents/skills`.
 
-Read `.agents/skills/flow/references/execution.md` for scope, Codex tool and model routing, delegation, and verification rules.
+Read `.agents/skills/flow/references/execution.md` (shared rules) plus your agent's `execution-<id>.md` beside it for scope, tool and model routing, delegation, and verification rules.
 
 ## Procedure
 

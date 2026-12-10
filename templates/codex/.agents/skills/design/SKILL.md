@@ -7,9 +7,9 @@ description: Design a GitHub Issue before implementation using Tarnished design 
 
 ## Overview
 
-Create or update design artifacts before production code changes. This is the Codex equivalent of Claude Code's `/design`.
+Create or update design artifacts before production code changes. This is the `.agents` projection of Claude Code's `/design`, read by every agent that loads `.agents/skills`.
 
-Read `.agents/skills/flow/references/execution.md` for scope, Codex tool and model routing, delegation, and verification rules.
+Read `.agents/skills/flow/references/execution.md` (shared rules) plus your agent's `execution-<id>.md` beside it for scope, tool and model routing, delegation, and verification rules.
 
 ## Procedure
 

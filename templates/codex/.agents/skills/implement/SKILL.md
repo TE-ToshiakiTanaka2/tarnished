@@ -1,15 +1,15 @@
 ---
 name: implement
-description: Implement and test a GitHub Issue using Tarnished design artifacts. Use when the user says implement, /implement, $implement, 実装, テスト, or asks Codex to build the designed issue.
+description: Implement and test a GitHub Issue using Tarnished design artifacts. Use when the user says implement, /implement, $implement, 実装, テスト, or asks to build the designed issue.
 ---
 
 # Implement
 
 ## Overview
 
-Implement an issue in focused commits, then verify with build, lint, and tests. This is the Codex equivalent of Claude Code's `/implement`.
+Implement an issue in focused commits, then verify with build, lint, and tests. This is the `.agents` projection of Claude Code's `/implement`, read by every agent that loads `.agents/skills`.
 
-Read `.agents/skills/flow/references/execution.md` for scope, Codex tool and model routing, delegation, and verification rules.
+Read `.agents/skills/flow/references/execution.md` (shared rules) plus your agent's `execution-<id>.md` beside it for scope, tool and model routing, delegation, and verification rules.
 
 ## Procedure
 
