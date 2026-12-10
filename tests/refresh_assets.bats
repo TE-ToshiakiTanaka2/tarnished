@@ -1341,3 +1341,38 @@ _gate_case() {
         done
     done
 }
+
+# The profile is the only evidence in these cases: _gate_case "none" leaves no
+# manifest, no .codex/config.toml and no .agents/skills on disk.
+@test "#335 malformed identifier fields keep the profile's other evidence (field by field)" {
+    _agent_catalog
+    local p
+    for p in '{"ai_profile":"codex-main","installed_agents":"codex"}' \
+        '{"ai_profile":"dual","primary_agent_id":5}' \
+        '{"ai_profile":"claude-main","primary_agent_id":"claude","review_agent_id":"codex","installed_agents":5}' \
+        '{"ai_profile":"claude-main","primary_agent_id":"codex","installed_agents":5}'; do
+        _gate_case "$p" none yes yes
+        assert_output --partial 'invalid agent profile; preserving installed capabilities; repair profile when convenient'
+        [[ "$(grep -c 'invalid agent profile' <<< "$output")" -eq 1 ]]
+    done
+}
+
+@test "#335 a malformed identifier field naming no agent does not enable Codex" {
+    _agent_catalog
+    _gate_case '{"ai_profile":"claude-main","installed_agents":"claude"}' none no no
+    assert_output --partial 'invalid agent profile; preserving installed capabilities; repair profile when convenient'
+    # Not an object / non-legacy ai_profile: unchanged from pre-#335.
+    _gate_case '["codex"]' none no no
+    assert_output --partial 'invalid agent profile'
+    _gate_case '{"ai_profile":"codex-max","primary_agent_id":"codex"}' none no no
+    assert_output --partial 'invalid agent profile'
+}
+
+@test "#335 a malformed identifier field keeps the .agents/skills legacy rule" {
+    _agent_catalog
+    _gate_case '{"ai_profile":"claude-main","primary_agent_id":"claude","review_agent_id":"none","installed_agents":"claude"}' agents yes yes
+    assert_output --partial 'invalid agent profile'
+    # Well-formed rendered ids: .agents/skills alone no longer implies Codex.
+    _gate_case '{"ai_profile":"claude-main","primary_agent_id":"claude","review_agent_id":"none","installed_agents":["claude"]}' agents no yes
+    refute_output --partial 'invalid agent profile'
+}

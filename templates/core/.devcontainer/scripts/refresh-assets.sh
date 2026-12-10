@@ -374,31 +374,42 @@ agent_def_field() {
     return 1
 }
 
-# Read the profile and manifest evidence once. An invalid profile keeps the
-# pre-#335 warning text; wrong-typed identifier keys count as invalid too.
+# Read the profile and manifest evidence once. Evidence is kept field by
+# field: a profile that is a JSON object with a legacy ai_profile is retained
+# even when an identifier field is malformed, so its ai_profile and its
+# well-formed identifier fields still count. Anything invalid warns once with
+# the pre-#335 text.
 load_agent_evidence() {
     local profile="${PROJECT_ROOT}/.tarnished/agent-profile.json"
     local manifest="${PROJECT_ROOT}/.tarnished-manifest.json"
     local legacy
     legacy=$(printf '%s\n' "${AI_PROFILE_LEGACY_VALUES[@]}" | jq -R . | jq -sc .) || legacy='[]'
     if [[ -e "$profile" || -L "$profile" ]]; then
-        if ordinary_path "$profile" && jq -e --argjson legacy "$legacy" '
-            type == "object" and (.ai_profile | IN($legacy[])) and
+        if ordinary_path "$profile" && jq -e --argjson legacy "$legacy" \
+            'type == "object" and (.ai_profile | IN($legacy[]))' "$profile" >/dev/null 2>&1; then
+            PROFILE_OPTIONS=$(jq -c . "$profile" 2>/dev/null) || PROFILE_OPTIONS=""
+        fi
+        if [[ -z "$PROFILE_OPTIONS" ]] || ! jq -e '
             ((has("primary_agent_id") | not) or (.primary_agent_id | type == "string")) and
             ((has("review_agent_id") | not) or (.review_agent_id | type == "string")) and
             ((has("installed_agents") | not) or
                 (.installed_agents | type == "array" and all(.[]; type == "string")))' \
-            "$profile" >/dev/null 2>&1; then
-            PROFILE_OPTIONS=$(jq -c . "$profile" 2>/dev/null) || PROFILE_OPTIONS=""
-        else
+            <<< "$PROFILE_OPTIONS" >/dev/null 2>&1; then
             warn 'invalid agent profile; preserving installed capabilities; repair profile when convenient'
         fi
     fi
+    # Identifier keys count as present only when every present one is
+    # well-formed and rendered. A malformed or unrendered field leaves the
+    # profile in its pre-#335 reading, so the .agents/skills legacy rule is
+    # kept rather than lost to a broken hand edit.
     if [[ -n "$PROFILE_OPTIONS" ]] && jq -e '
-        def unrendered: type == "string" and contains("{{");
+        def rendered: type == "string" and (contains("{{") | not);
         ([has("primary_agent_id"), has("review_agent_id"), has("installed_agents")] | any) and
-        ([.primary_agent_id, .review_agent_id, (.installed_agents | arrays | .[])] |
-            any(unrendered) | not)' <<< "$PROFILE_OPTIONS" >/dev/null 2>&1; then
+        ((has("primary_agent_id") | not) or (.primary_agent_id | rendered)) and
+        ((has("review_agent_id") | not) or (.review_agent_id | rendered)) and
+        ((has("installed_agents") | not) or
+            (.installed_agents | type == "array" and all(.[]; rendered)))' \
+        <<< "$PROFILE_OPTIONS" >/dev/null 2>&1; then
         PROFILE_HAS_IDS=true
     fi
     if ordinary_path "$manifest" && [[ -f "$manifest" ]]; then
