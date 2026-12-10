@@ -7,7 +7,7 @@ See the [README](../README.md) for first-time setup and everyday maintenance.
 Tarnished keeps the implementation lifecycle in `.tarnished/workflows/` and
 projects it into the entrypoints each agent reads: `.claude/` and `CLAUDE.md`
 for Claude Code, and the shared `.agents/skills/` plus `AGENTS.md` for every
-agent that loads `.agents` (today Codex CLI). The workflow shape is the same
+agent that loads `.agents` (Codex CLI and Antigravity CLI). The workflow shape is the same
 whichever agent drives it.
 
 Agents are identified by their CLI command name. `setup.sh --help` lists the
@@ -17,6 +17,7 @@ available agents under "Available Agents".
 | --- | --- | --- |
 | `claude` | Claude Code | Always |
 | `codex` | Codex CLI | With `--codex`, or when named as primary or reviewer |
+| `agy` | Antigravity CLI | With `--agy`, or when named as primary or reviewer |
 
 Choose two independent roles, plus any extra agents to install:
 
@@ -24,7 +25,7 @@ Choose two independent roles, plus any extra agents to install:
 - `--reviewer <agent|none>` — the configured external reviewer. It must
   differ from the primary. The default is the first other installed agent, or
   `none`.
-- `--<agent>` (for example `--codex`) — install an optional agent. It is an
+- `--<agent>` (for example `--codex`, `--agy`) — install an optional agent. It is an
   install flag, not a role: it changes roles only through the default
   reviewer.
 
@@ -51,6 +52,18 @@ bash /path/to/tarnished/setup.sh --primary codex --reviewer none
 
 # Install Codex CLI side by side without a review role
 bash /path/to/tarnished/setup.sh --codex --reviewer none
+
+# Claude Code primary, Antigravity CLI reviewer (same as --agy)
+bash /path/to/tarnished/setup.sh --primary claude --reviewer agy
+
+# Antigravity CLI primary, Claude Code reviewer (same as --primary agy)
+bash /path/to/tarnished/setup.sh --primary agy --reviewer claude
+
+# Antigravity CLI primary, Codex CLI reviewer
+bash /path/to/tarnished/setup.sh --primary agy --reviewer codex
+
+# Codex CLI primary, Antigravity CLI reviewer
+bash /path/to/tarnished/setup.sh --primary codex --reviewer agy
 ```
 
 Every valid selection, with what it records in
@@ -63,12 +76,22 @@ Every valid selection, with what it records in
 | claude, none, {claude, codex} | `--codex --reviewer none` | `claude-main` | Claude Code | Manual review | `true` |
 | codex, claude, {claude, codex} | `--primary codex` | `codex-main` | Codex CLI | Claude Code | `true` |
 | codex, none, {claude, codex} | `--primary codex --reviewer none` | `codex-main` | Codex CLI | Manual review | `true` |
+| claude, agy, {claude, agy} | `--agy`, `--reviewer agy` | `claude-main` | Claude Code | Antigravity CLI | `false` |
+| agy, claude, {claude, agy} | `--primary agy` | `claude-main` | Antigravity CLI | Claude Code | `false` |
+| agy, none, {claude, agy} | `--primary agy --reviewer none` | `claude-main` | Antigravity CLI | Manual review | `false` |
+| agy, codex, {claude, codex, agy} | `--primary agy --reviewer codex` | `claude-main` | Antigravity CLI | Codex CLI | `true` |
+| codex, agy, {claude, codex, agy} | `--primary codex --reviewer agy` | `codex-main` | Codex CLI | Antigravity CLI | `true` |
+| claude, codex, {claude, codex, agy} | `--codex --agy` | `claude-main` | Claude Code | Codex CLI | `true` |
 | dual (legacy) | `--ai-profile dual` | `dual` | Claude Code + Codex CLI | Cross-agent review | `true` |
 
 The profile and manifest also record `primary_agent_id`, `review_agent_id`
 and `installed_agents` (dual records `claude`, `none` and both agents, and is
 told apart by `ai_profile: "dual"`). These keys are optional: projects created
 before they existed keep working unchanged.
+
+An Antigravity CLI primary records `ai_profile: "claude-main"`: the frozen
+legacy projection maps only a Codex primary to `codex-main`. Readers use the
+identifier keys, which every `agy` selection carries.
 
 ### Legacy `--ai-profile`
 
@@ -82,7 +105,10 @@ before they existed keep working unchanged.
 
 With `--ai-profile`, `--primary` / `--reviewer` are accepted only when they
 restate what the profile implies, and `dual` combines with neither. `dual` is
-not offered by the interactive prompt.
+not offered by the interactive prompt. `dual` stays Claude Code + Codex CLI:
+`--ai-profile dual --agy` is rejected with `dual is a legacy profile for
+Claude Code + Codex CLI and cannot install Antigravity CLI; use
+--primary/--reviewer instead`.
 
 ### Generated files
 
@@ -96,6 +122,8 @@ not offered by the interactive prompt.
   `implement`, `review`, `pr` and `flow`, shared by every agent that loads
   `.agents/skills`; per-agent details live in
   `.agents/skills/flow/references/execution-<id>.md`
+- `.agents/mcp_config.json` — Antigravity CLI workspace MCP configuration
+  (context7), installed only with `agy`
 
 ### Codex CLI
 
@@ -116,6 +144,91 @@ codex --dangerously-bypass-approvals-and-sandbox
 The default generated `.codex/config.toml` remains `workspace-write` +
 `on-request` so projects do not silently disable approvals.
 
+### Antigravity CLI
+
+Google's Antigravity CLI (`agy`) reads the same shared `.agents/skills/` and
+`AGENTS.md` as Codex CLI. Its only own project file is
+`.agents/mcp_config.json` (the context7 MCP server). Tarnished ships no
+`GEMINI.md`, `.agents/rules/`, `.agents/workflows/` or `.agents/agents/`, and
+no repository-level `agy` settings: model, reasoning effort and permissions
+stay in your own `~/.gemini/antigravity-cli/settings.json`.
+
+**Installation.** `setup_agy` (`.devcontainer/scripts/setup_agy.sh`, the
+`# Antigravity CLI Setup` block of `post.sh`) runs the official installer as
+`vscode` on post-create, into `~/.local/bin/agy`, without `sudo`. It skips
+when `agy` is already present, bounds the installer with `timeout` (600 s),
+and on any failure prints `[WARN]` with a manual hint and lets `post.sh`
+continue:
+
+```bash
+curl -fsSL https://antigravity.google/cli/install.sh | bash
+```
+
+- `AGY_INSTALLER_URL` overrides the installer source (a mirror, or a
+  `file://` copy). There is no version pin: the installer takes the latest
+  release and the CLI updates itself.
+- The devcontainer adds `~/.local/bin` to `PATH` through `remoteEnv`; open a
+  new terminal after the first install.
+- `setup_agy` never runs `agy`. The official installer, however, ends with
+  `agy install`, which configures shell PATH/aliases and creates CLI state
+  under `~/.gemini/`. That is the installer's own side effect; Tarnished
+  writes nothing there.
+
+**Sign-in.** Nothing is automated or persisted:
+
+- Run `agy` once and sign in with your Google account. In a container, open
+  the printed URL and paste the code back.
+- Or use a Gemini API key: `export GEMINI_API_KEY=<key>` and set
+  `"modelProvider": "gemini"` in `~/.gemini/antigravity-cli/settings.json`.
+- `~/.local/bin/agy` and `~/.gemini` live in the container without a volume,
+  so a rebuild reinstalls `agy` and requires a new sign-in.
+
+**Lifecycle.** In an `agy` session the skills are slash commands: `/issue`,
+`/design`, `/implement`, `/review`, `/pr` and `/flow` (see
+`.agents/skills/flow/references/execution-agy.md`). Run `/skills reload` if
+one is missing. If your devcontainer already provides isolation, the parity
+of Claude Code's `--dangerously-skip-permissions` is:
+
+```bash
+agy --dangerously-skip-permissions
+```
+
+Never make it the project default.
+
+**Reviewer.** As the external reviewer (`--reviewer agy`, or `/review --agy`),
+`agy` is run by `.claude/scripts/review-agy.sh`. The runner checks
+availability first (`agy models` signed in, else `GEMINI_API_KEY`), sends the
+review prompt as one stream-json message, and passes a session-only policy
+that denies file writes, commands, MCP tools and web access, on top of your
+saved rules. It passes no model or effort. A review counts only when agy
+exits 0 with exactly one `SUCCESS` result containing a verdict line and the
+reviewed worktree is unchanged. Anything else is a failed run and is never
+saved as a review. The artifact records `Antigravity CLI (model: <label>
+(configured) | default, reasoning effort: default)`.
+
+**Verification status.** `agy` is closed-source and self-updating. Its flags
+were checked against `agy --help` of version 1.5.27, but no signed-in run was
+possible while this flavor was implemented. None of the manual checklist items
+below has been run, so each is **unverified**, and the Antigravity CLI reviewer
+path is **not yet verified end to end against a signed-in CLI**. If a
+documented behaviour does not hold, the reviewer reports a failed run rather
+than a review. Update this note when the items are run.
+
+| Item | Check | Status |
+| --- | --- | --- |
+| M1 | Sign-in inside a container (URL + pasted code); sign-in required again after a rebuild | unverified |
+| M2 | `agy models` output and exit code signed in and signed out (the probe) | unverified |
+| M3 | A one-line stream-json prompt yields exactly one `SUCCESS` `result` event and exits 0 | unverified |
+| M4 | A prompt of at least 300 KB over stream-json | unverified |
+| M5 | `context7` is loaded from the workspace `.agents/mcp_config.json` | unverified |
+| M6 | The six lifecycle skills are discoverable in a project without Codex, and `/review` is not shadowed | unverified |
+| M7 | The session deny rules hold, including against a saved `agentMode: "auto"` and allow rule | unverified |
+| M8 | A saved deny rule still applies with the session `permissions` object | unverified |
+| M9 | A never-opened worktree does not block on a trust prompt (or fails within the timeout) | unverified |
+| M10 | A long review never ends in `WAITING` | unverified |
+| M11 | The API-key path (signed out, valid `GEMINI_API_KEY`) succeeds and leaves saved settings untouched | unverified |
+| M12 | Installer side effects on `~/.bashrc` / `~/.profile`; `agy` on PATH in a new terminal through `remoteEnv` | unverified |
+
 ## Runtime versions (`mise.toml`)
 
 A generated project installs software in three layers, and a plain
@@ -127,6 +240,7 @@ VS Code or Zed. No devcontainer `features` are used.
 | OS packages (git, gh, mise, build tools, `postgresql-client`, `default-mysql-client`, TeX Live, Godot GUI/audio/.NET libraries) | `docker/Dockerfile.dev` | `apt-get` as root | image build |
 | Language runtimes (node, python, uv, pnpm, rust, go, deno, godot, dotnet, gdtoolkit) | `mise.toml` | `mise install` as `vscode` | image build, and again on post-create |
 | Claude Code, Codex CLI, Claude Code plugins | `.devcontainer/scripts/setup_*.sh`, `.claude/settings.json` | `npm install -g` / `claude plugin install` as `vscode` | post-create (`post.sh`) |
+| Antigravity CLI | `.devcontainer/scripts/setup_agy.sh` | official installer into `~/.local/bin` as `vscode` | post-create (`post.sh`) |
 
 `mise.toml` is developer-owned: core ships it with `node = "22"`, each language
 plugin adds its own entries (`python` + `uv`, `pnpm`, `rust`, `go`, `deno`, `godot` + `dotnet` + `gdtoolkit`), and
