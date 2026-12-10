@@ -29,7 +29,7 @@ Treat user prompts such as `issue`, `design`, `implement`, `review`, `pr`, `flow
 
 ## Review
 
-As an external reviewer, `agy` is run by `.claude/scripts/review-agy.sh`, which passes the review policy for that run only and reports a run as failed unless it is proven successful and read-only. When `agy` drives `/review` itself, it never runs `agy` as its own reviewer: use another installed external reviewer, else a fresh-context `invoke_subagent` reviewer.
+As an external reviewer, `agy` is run by `.claude/scripts/review-agy.sh`, which passes the review policy for that run only and reports a run as failed unless it is proven successful and nothing changed inside the reviewed worktree or its git directories. The runner detects any change inside the reviewed worktree and its git directories; effects outside them (other paths, network) are prevented only by `agy`'s own permission rules, which are unverified (checklist M7 in `docs/setup.md`). When `agy` drives `/review` itself, it never runs `agy` as its own reviewer: use another installed external reviewer, else a fresh-context `invoke_subagent` reviewer.
 
 ## Permissions
 

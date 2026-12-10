@@ -201,10 +201,19 @@ availability first (`agy models` signed in, else `GEMINI_API_KEY`), sends the
 review prompt as one stream-json message, and passes a session-only policy
 that denies file writes, commands, MCP tools and web access, on top of your
 saved rules. It passes no model or effort. A review counts only when agy
-exits 0 with exactly one `SUCCESS` result containing a verdict line and the
-reviewed worktree is unchanged. Anything else is a failed run and is never
-saved as a review. The artifact records `Antigravity CLI (model: <label>
-(configured) | default, reasoning effort: default)`.
+exits 0 with exactly one `init` event in `request-review` permission mode and
+exactly one `SUCCESS` result containing a complete verdict line
+(`Overall: APPROVE`, `REQUEST_CHANGES` or `COMMENT`, one value), and nothing
+changed inside the reviewed worktree or its git directories: the runner
+compares a git fingerprint and scans for any file or directory there whose
+status-change time is newer than the start of the run. Anything else is a
+failed run and is never saved as a review. The runner detects any change
+inside the reviewed worktree and its git directories; effects outside them
+(other paths, network) are prevented only by `agy`'s own permission rules,
+which are unverified (checklist M7). The artifact records
+`Antigravity CLI (model: <label> (configured) | default, reasoning effort:
+inherited)`: the effort is whatever agy's own session setting is, and the
+runner does not resolve it.
 
 **Verification status.** `agy` is closed-source and self-updating. Its flags
 were checked against `agy --help` of version 1.5.27, but no signed-in run was
@@ -212,7 +221,10 @@ possible while this flavor was implemented. None of the manual checklist items
 below has been run, so each is **unverified**, and the Antigravity CLI reviewer
 path is **not yet verified end to end against a signed-in CLI**. If a
 documented behaviour does not hold, the reviewer reports a failed run rather
-than a review. Update this note when the items are run.
+than a review. The runner detects any change inside the reviewed worktree and
+its git directories; effects outside them (other paths, network) are
+prevented only by `agy`'s own permission rules, which are unverified
+(checklist M7). Update this note when the items are run.
 
 | Item | Check | Status |
 | --- | --- | --- |
