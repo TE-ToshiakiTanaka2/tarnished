@@ -3,8 +3,8 @@
 # Template Plugin: agent-workflows
 # This file is meant to be sourced by setup.sh, not executed directly.
 # =============================================================================
-# This plugin provides the agent-neutral workflow source used by Claude Code
-# and Codex projections.
+# This plugin provides the agent-neutral workflow source used by the Claude Code
+# and shared .agents projections.
 # =============================================================================
 
 PLUGIN_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
