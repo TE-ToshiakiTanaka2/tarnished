@@ -120,3 +120,53 @@ _agents() {
     assert_output "$(printf '# user\nnode_modules/\n\n# Codex Agent Skills (track shared workflow skills)\n.agents/*\n!.agents/skills/\n!.agents/skills/**')"
     rm -rf "$scratch"
 }
+
+# --- FR-1 parity: copies of agent knowledge that cannot source agents.sh ------
+
+_definition_block() {
+    sed -n '/^# >>> agent definition >>>$/,/^# <<< agent definition <<<$/p' "$1"
+}
+
+@test "refresh-assets.sh carries a byte-identical copy of the definition block" {
+    local reference copy
+    reference="$(_definition_block "${SCRIPT_DIR}/scripts/lib/agents.sh")"
+    [[ -n "$reference" ]]
+    for copy in templates/core/.devcontainer/scripts/refresh-assets.sh \
+        .devcontainer/scripts/refresh-assets.sh; do
+        if [[ "$(_definition_block "${SCRIPT_DIR}/$copy")" != "$reference" ]]; then
+            echo "definition block differs in $copy" >&2
+            return 1
+        fi
+    done
+}
+
+@test "every agent-owned and shared destination is a default refresh catalog dst" {
+    run bash -c '
+        source "$1/scripts/lib/common.sh"
+        catalog="$1/templates/agent-workflows/.tarnished/refresh.json"
+        while IFS= read -r id; do
+            IFS="," read -r -a dsts <<< "$(agent_field "$id" destinations)"
+            for dst in "${dsts[@]}" ; do
+                [[ -n "$dst" ]] || continue
+                jq -e --arg d "$dst" "any(.managed_paths[]; .dst == \$d)" "$catalog" >/dev/null ||
+                    { echo "missing $dst"; exit 1; }
+            done
+        done < <(agent_ids)
+        for dst in "${SHARED_AGENT_DESTINATIONS[@]}"; do
+            jq -e --arg d "$dst" "any(.managed_paths[]; .dst == \$d)" "$catalog" >/dev/null ||
+                { echo "missing $dst"; exit 1; }
+        done' _ "$SCRIPT_DIR"
+    assert_success
+}
+
+@test "every optional agent ships templates/<id>/plugin.sh with plugin_name = id" {
+    run bash -c '
+        source "$1/scripts/lib/common.sh"
+        while IFS= read -r id; do
+            plugin="$1/templates/$id/plugin.sh"
+            [[ -f "$plugin" ]] || { echo "missing $plugin"; exit 1; }
+            name=$(bash -c "source \"\$1\"; plugin_name" _ "$plugin")
+            [[ "$name" == "$id" ]] || { echo "plugin_name $name != $id"; exit 1; }
+        done < <(agent_optional_ids)' _ "$SCRIPT_DIR"
+    assert_success
+}
