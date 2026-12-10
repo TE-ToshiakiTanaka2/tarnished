@@ -61,6 +61,15 @@ print_section() {
 }
 
 # =============================================================================
+# Agent Definition (#335)
+# =============================================================================
+
+# The known AI agents and the selection resolver live in a leaf library so
+# that setup.sh, manifest.sh and the helpers below share one definition.
+# shellcheck source=scripts/lib/agents.sh
+source "$(dirname "${BASH_SOURCE[0]}")/agents.sh"
+
+# =============================================================================
 # Hashing
 # =============================================================================
 
