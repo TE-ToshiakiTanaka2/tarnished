@@ -601,3 +601,148 @@ _prompt() {
     assert_output --partial "Installed agents:     Claude Code, Codex CLI"
     assert_output --partial ".agents skills (Codex CLI): issue → design → implement → review → pr"
 }
+
+# --- Cross-version and equivalence (Step 9) -----------------------------------
+
+# _scaffold_in <dir> <args...>: scaffold project "proj" into <dir>.
+_scaffold_in() {
+    local dir="$1"
+    shift
+    mkdir -p "$dir"
+    (cd "$dir" && bash "$SETUP_SH" --lang rust "$@" -y proj >/dev/null 2>&1)
+}
+
+@test "FR-3: legacy invocations and their new-option equivalents produce identical trees" {
+    _in_scratch
+    local pair legacy new
+    for pair in "|--primary claude --reviewer none" \
+        "--ai-profile claude-main|--primary claude" \
+        "--codex|--primary claude --reviewer codex" \
+        "--ai-profile claude-main --codex|--codex" \
+        "--codex|--reviewer codex" \
+        "--ai-profile codex-main|--primary codex" \
+        "--ai-profile codex-main|--primary codex --reviewer claude" \
+        "--ai-profile codex-main|--ai-profile codex-main --codex" \
+        "--ai-profile dual|--ai-profile dual --codex"; do
+        legacy="${pair%%|*}"
+        new="${pair#*|}"
+        rm -rf "$SCRATCH/a" "$SCRATCH/b"
+        # shellcheck disable=SC2086
+        _scaffold_in "$SCRATCH/a" $legacy
+        # shellcheck disable=SC2086
+        _scaffold_in "$SCRATCH/b" $new
+        # The manifest timestamp is the only expected difference.
+        for side in a b; do
+            jq 'del(.created_at)' "$SCRATCH/$side/.tarnished-manifest.json" > "$SCRATCH/m"
+            mv "$SCRATCH/m" "$SCRATCH/$side/.tarnished-manifest.json"
+        done
+        run diff -r "$SCRATCH/a" "$SCRATCH/b"
+        if [[ "$status" -ne 0 ]]; then
+            echo "legacy '$legacy' vs new '$new' differ:" >&2
+            echo "$output" >&2
+            return 1
+        fi
+    done
+}
+
+# Pre-#335 values recorded from scaffolds of c0dd635 (design #335 D6 item 2).
+GOLDEN_ROLES='{"orchestrator":{"agent":"primary","model":null},"designer":{"agent":"primary","model":null},"executor":{"agent":"primary","model":null},"external-reviewer":{"agent":"review"}}'
+GOLDEN_POST_PLAIN='# mise Runtime Setup|# Claude Code Setup|# Rust Development Tools Setup|# Claude Code Plugin Setup|'
+GOLDEN_POST_CODEX='# mise Runtime Setup|# Claude Code Setup|# Rust Development Tools Setup|# Codex CLI Setup|# Claude Code Plugin Setup|'
+GOLDEN_GI_PLAIN='# Claude Code (track project configs only)|# Serena MCP working files|# Local screenshots (manual UI testing)|'
+GOLDEN_GI_CODEX='# Codex CLI (track shared config only)|# Codex Agent Skills (track shared workflow skills)|# Claude Code (track project configs only)|# Serena MCP working files|# Local screenshots (manual UI testing)|'
+
+@test "FR-3: golden selection values per legacy invocation" {
+    _in_scratch
+    local spec args expected codex dir f n=0
+    for spec in "|$ROW1" "--ai-profile claude-main|$ROW1" "--codex|$ROW2" \
+        "--ai-profile claude-main --codex|$ROW2" "--ai-profile codex-main|$ROW4" \
+        "--ai-profile dual|$ROW6" "--ai-profile dual --codex|$ROW6"; do
+        args="${spec%%|*}"
+        expected="${spec#*|}"
+        codex="$(jq -r .codex_enabled <<< "$expected")"
+        n=$((n + 1))
+        dir="$SCRATCH/g$n"
+        # shellcheck disable=SC2086
+        _scaffold_in "$dir" $args
+        # profile: the four legacy keys and roles, exactly, once the new keys are deleted
+        run jq -cS 'del(.primary_agent_id, .review_agent_id, .installed_agents)' "$dir/.tarnished/agent-profile.json"
+        assert_output "$(jq -cS --argjson roles "$GOLDEN_ROLES" '{ai_profile, primary_agent: .primary_display,
+            review_agent: .review_display, workflow_source: ".tarnished/workflows", roles: $roles}' <<< "$expected")"
+        # CLAUDE.md / AGENTS.md profile lines
+        run sed -n '13,15p' "$dir/CLAUDE.md"
+        assert_output "$(jq -r '"- **AI Profile**: `\(.ai_profile)`\n- **Primary Agent**: \(.primary_display)\n- **Review Agent**: \(.review_display)"' <<< "$expected")"
+        if [[ "$codex" == true ]]; then
+            run grep -E '^- \*\*(Profile|Primary agent|Review agent)\*\*' "$dir/AGENTS.md"
+            assert_output "$(jq -r '"- **Profile**: `\(.ai_profile)`\n- **Primary agent**: `\(.primary_display)`\n- **Review agent**: `\(.review_display)`"' <<< "$expected")"
+        fi
+        # presence/absence of the agent assets follows codex_enabled
+        for f in AGENTS.md .agents/skills/flow/SKILL.md .codex/config.toml .devcontainer/scripts/setup_codex.sh; do
+            run test -e "$dir/$f"
+            if [[ "$codex" == true ]]; then assert_success; else assert_failure; fi
+        done
+        # post.sh and .gitignore marker order
+        run bash -c 'grep "^# .* Setup$" "$1" | tr "\n" "|"' _ "$dir/.devcontainer/scripts/post.sh"
+        if [[ "$codex" == true ]]; then assert_output "$GOLDEN_POST_CODEX"; else assert_output "$GOLDEN_POST_PLAIN"; fi
+        run bash -c 'grep "^# " "$1" | tr "\n" "|"' _ "$dir/.gitignore"
+        if [[ "$codex" == true ]]; then assert_output "$GOLDEN_GI_CODEX"; else assert_output "$GOLDEN_GI_PLAIN"; fi
+        # manifest legacy keys
+        run jq -c '.scaffold_options | {ai_profile, codex_enabled}' "$dir/.tarnished-manifest.json"
+        assert_output "$(jq -c '{ai_profile, codex_enabled}' <<< "$expected")"
+    done
+}
+
+@test "round-trip: every row survives scaffold, read-back, --create-manifest and --upgrade" {
+    _in_scratch
+    local spec args row n=0 dir selection options before
+    for spec in "--primary claude --reviewer none|$ROW1" "--codex|$ROW2" \
+        "--codex --reviewer none|$ROW3" "--ai-profile codex-main|$ROW4" \
+        "--primary codex --reviewer none|$ROW5" "--ai-profile dual|$ROW6"; do
+        args="${spec%%|*}"
+        row="${spec#*|}"
+        n=$((n + 1))
+        dir="$SCRATCH/r$n"
+        # 1. the resolver result S for this invocation equals the row
+        # shellcheck disable=SC2086
+        _lib agent_selection_resolve $(sed 's/--codex/--install codex/' <<< "$args")
+        assert_success
+        selection="$output"
+        _assert_json_equal "$row" "$selection"
+        # shellcheck disable=SC2086
+        _scaffold_in "$dir" $args
+        options="$(jq -c .scaffold_options "$dir/.tarnished-manifest.json")"
+        # 2. from_options on the manifest and on the profile each equal S
+        _lib agent_selection_from_options "$options"
+        assert_success
+        _assert_json_equal "$selection" "$output"
+        _lib agent_selection_from_options "$(cat "$dir/.tarnished/agent-profile.json")"
+        assert_success
+        _assert_json_equal "$selection" "$output"
+        # 3. globals after populate_setup_state_from_manifest equal S
+        _populate "$dir" "$options"
+        assert_success
+        _assert_json_equal "$selection" "$output"
+        # 4. --create-manifest after deleting the manifest reproduces scaffold_options
+        git -C "$dir" init -q
+        git -C "$dir" add -A
+        git -C "$dir" -c user.email=t@e -c user.name=t commit -q -m scaffold
+        rm "$dir/.tarnished-manifest.json"
+        run bash -c 'cd "$1" && bash "$2" --create-manifest -y' _ "$dir" "$SETUP_SH"
+        assert_success
+        run jq -c .scaffold_options "$dir/.tarnished-manifest.json"
+        assert_output "$options"
+        # 5. --upgrade keeps ai_profile and the identifier keys
+        git -C "$dir" add -A
+        git -C "$dir" -c user.email=t@e -c user.name=t commit -q -m manifest
+        before="$(jq -cS '{ai_profile, primary_agent_id, review_agent_id, installed_agents}' <<< "$options")"
+        run bash -c 'cd "$1" && bash "$2" --upgrade -y' _ "$dir" "$SETUP_SH"
+        assert_success
+        assert_output --partial "Manifest updated"
+        run jq -cS '.scaffold_options | {ai_profile, primary_agent_id, review_agent_id, installed_agents}' \
+            "$dir/.tarnished-manifest.json"
+        assert_output "$before"
+        run jq -cS '{ai_profile, primary_agent_id, review_agent_id, installed_agents}' \
+            "$dir/.tarnished/agent-profile.json"
+        assert_output "$before"
+    done
+}

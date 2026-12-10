@@ -1315,3 +1315,29 @@ _gate_case() {
         "${REPO_ROOT}/scripts/lib/refresh-legacy.json"
     assert_success
 }
+
+@test "#335 the pre-#335 updater accepts new-shape profiles for every selection row" {
+    _agent_catalog
+    local fixture="${REPO_ROOT}/tests/fixtures/refresh-assets.pre-335.sh" spec profile codex updater
+    for spec in \
+        'claude-main|claude|none|["claude"]|no' \
+        'claude-main|claude|codex|["claude","codex"]|yes' \
+        'claude-main|claude|none|["claude","codex"]|yes' \
+        'codex-main|codex|claude|["claude","codex"]|yes' \
+        'codex-main|codex|none|["claude","codex"]|yes' \
+        'dual|claude|none|["claude","codex"]|yes'; do
+        IFS='|' read -r ap primary review installed codex <<< "$spec"
+        profile="$(jq -cn --arg a "$ap" --arg p "$primary" --arg r "$review" --argjson i "$installed" \
+            '{ai_profile:$a, primary_agent_id:$p, review_agent_id:$r, installed_agents:$i}')"
+        for updater in "$fixture" "$SCRIPT"; do
+            cp "$updater" "$SUT"
+            # A scaffold of a row that installs Codex ships .codex/config.toml.
+            if [[ "$codex" == yes ]]; then
+                _gate_case "$profile" config yes yes
+            else
+                _gate_case "$profile" none no no
+            fi
+            refute_output --partial 'invalid agent profile'
+        done
+    done
+}

@@ -211,6 +211,21 @@ _assert_redis_tools_block() {
     assert_output "false"
 }
 
+@test "#335 rows 3 and 5 order post.sh blocks mise, Claude Code, Codex CLI, plugins" {
+    local args m c x p
+    for args in "--codex --reviewer none" "--primary codex --reviewer none"; do
+        rm -rf ./* ./.[!.]* 2>/dev/null || true
+        # shellcheck disable=SC2086
+        _scaffold --lang rust $args
+        m="$(grep -nxF '# mise Runtime Setup' .devcontainer/scripts/post.sh | cut -d: -f1)"
+        c="$(grep -nxF '# Claude Code Setup' .devcontainer/scripts/post.sh | cut -d: -f1)"
+        x="$(grep -nxF '# Codex CLI Setup' .devcontainer/scripts/post.sh | cut -d: -f1)"
+        p="$(grep -nxF '# Claude Code Plugin Setup' .devcontainer/scripts/post.sh | cut -d: -f1)"
+        [[ -n "$m" && -n "$c" && -n "$x" && -n "$p" ]]
+        [[ "$m" -lt "$c" && "$c" -lt "$x" && "$x" -lt "$p" ]]
+    done
+}
+
 @test "scaffold without --codex has no Codex block and keeps the order" {
     _scaffold
     run grep -c '^# Codex CLI Setup$' .devcontainer/scripts/post.sh
