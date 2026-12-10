@@ -229,3 +229,71 @@ _options_json() {
     assert_success
     _assert_json_equal "$ROW3" "$output"
 }
+
+# --- Profile template and placeholder rendering (Step 3) ----------------------
+
+PROFILE_TEMPLATE="${SCRIPT_DIR}/templates/agent-workflows/.tarnished/agent-profile.json"
+
+# _render_profile <dir> <replace_placeholders args after project name...>
+_render_profile() {
+    local dir="$1"
+    shift
+    mkdir -p "$dir/.tarnished"
+    cp "$PROFILE_TEMPLATE" "$dir/.tarnished/agent-profile.json"
+    run bash -c 'source "$1/scripts/lib/common.sh"; dir="$2"; shift 2;
+        replace_placeholders "$dir" proj "$@"' _ "$SCRIPT_DIR" "$dir" "$@"
+}
+
+@test "unrendered profile template is valid JSON with the identifier placeholders" {
+    run jq -c '[.primary_agent_id, .review_agent_id, .installed_agents]' "$PROFILE_TEMPLATE"
+    assert_success
+    assert_output '["{{AI_PRIMARY_AGENT_ID}}","{{AI_REVIEW_AGENT_ID}}",["{{AI_INSTALLED_AGENTS}}"]]'
+}
+
+@test "rendered profile carries each row's documented values" {
+    local scratch row installed
+    scratch="$(mktemp -d)"
+    for row in "$ROW1" "$ROW2" "$ROW3" "$ROW4" "$ROW5" "$ROW6"; do
+        installed="$(jq -r '.installed | join(" ")' <<< "$row")"
+        _render_profile "$scratch/p" "$(jq -r .ai_profile <<< "$row")" \
+            "$(jq -r .primary_display <<< "$row")" "$(jq -r .review_display <<< "$row")" \
+            "$(jq -r .primary <<< "$row")" "$(jq -r .review <<< "$row")" "$installed"
+        assert_success
+        run jq -c '{ai_profile, primary_agent, review_agent, primary_agent_id,
+            review_agent_id, installed_agents}' "$scratch/p/.tarnished/agent-profile.json"
+        assert_success
+        assert_output "$(jq -c '{ai_profile, primary_agent: .primary_display,
+            review_agent: .review_display, primary_agent_id: .primary,
+            review_agent_id: .review, installed_agents: .installed}' <<< "$row")"
+        rm -rf "$scratch/p"
+    done
+    _render_profile "$scratch/q" claude-main "Claude Code" "Codex CLI" claude codex "claude codex"
+    assert_success
+    run grep -cxF '  "installed_agents": ["claude", "codex"],' "$scratch/q/.tarnished/agent-profile.json"
+    assert_output "1"
+    rm -rf "$scratch"
+}
+
+@test "five-argument replace_placeholders keeps legacy rendering plus default ids" {
+    local scratch
+    scratch="$(mktemp -d)"
+    _render_profile "$scratch" codex-main "Codex CLI" "Claude Code"
+    assert_success
+    run jq -c '[.ai_profile, .primary_agent, .review_agent, .primary_agent_id,
+        .review_agent_id, .installed_agents]' "$scratch/.tarnished/agent-profile.json"
+    assert_output '["codex-main","Codex CLI","Claude Code","claude","none",["claude"]]'
+    rm -rf "$scratch"
+}
+
+@test "replace_placeholders fails closed on an invalid agent id" {
+    local scratch bad
+    scratch="$(mktemp -d)"
+    for bad in "agy none claude" "claude bogus claude" "claude none claude;rm" "none none claude"; do
+        read -r p r i <<< "$bad"
+        _render_profile "$scratch" claude-main "Claude Code" "Manual review" "$p" "$r" "$i"
+        assert_failure
+        assert_output --partial "invalid agent id"
+        cmp "$PROFILE_TEMPLATE" "$scratch/.tarnished/agent-profile.json"
+    done
+    rm -rf "$scratch"
+}

@@ -1488,13 +1488,47 @@ sed_escape_replacement() {
 }
 
 # Replace placeholders in files
-# Usage: replace_placeholders <target_dir> <project_name> [ai_profile] [primary_agent] [review_agent]
+#
+# The three identifier arguments (#335) render .tarnished/agent-profile.json's
+# primary_agent_id / review_agent_id / installed_agents. installed_agents is
+# a space-separated id list rendered as the fragment `a", "b` inside the
+# template's ["{{AI_INSTALLED_AGENTS}}"]. Every id is validated against the
+# agent definition (review may also be "none"); an invalid id renders
+# nothing and returns 1.
+#
+# Usage: replace_placeholders <target_dir> <project_name> [ai_profile] [primary_agent]
+#            [review_agent] [primary_agent_id] [review_agent_id] [installed_agents]
 replace_placeholders() {
     local target_dir="$1"
     local project_name="$2"
     local ai_profile="${3:-claude-main}"
     local primary_agent="${4:-Claude Code}"
     local review_agent="${5:-Manual review}"
+    local primary_agent_id="${6:-claude}"
+    local review_agent_id="${7:-${AGENT_REVIEW_NONE}}"
+    local installed_agents="${8:-claude}"
+
+    local -a installed_ids=()
+    read -r -a installed_ids <<< "$installed_agents"
+    local id
+    for id in "$primary_agent_id" "${installed_ids[@]}"; do
+        if ! agent_is_known "$id"; then
+            print_error "replace_placeholders: invalid agent id '${id}'; refusing to render"
+            return 1
+        fi
+    done
+    if [[ "$review_agent_id" != "$AGENT_REVIEW_NONE" ]] && ! agent_is_known "$review_agent_id"; then
+        print_error "replace_placeholders: invalid agent id '${review_agent_id}'; refusing to render"
+        return 1
+    fi
+    if [[ ${#installed_ids[@]} -eq 0 ]]; then
+        print_error "replace_placeholders: invalid agent id ''; refusing to render"
+        return 1
+    fi
+    # Pre-quoted JSON fragment built only from definition-validated ids.
+    local installed_fragment
+    installed_fragment="$(printf '%s", "' "${installed_ids[@]}")"
+    installed_fragment="${installed_fragment%\", \"}"
 
     # Every value below is interpolated into a `sed` program. A newline
     # cannot appear in a replacement at all, and an unescaped `|` would
@@ -1549,12 +1583,18 @@ replace_placeholders() {
                 sed -i '' "s|{{AI_PROFILE}}|${ai_profile_esc}|g" "$file"
                 sed -i '' "s|{{AI_PRIMARY_AGENT}}|${primary_agent_esc}|g" "$file"
                 sed -i '' "s|{{AI_REVIEW_AGENT}}|${review_agent_esc}|g" "$file"
+                sed -i '' "s|{{AI_PRIMARY_AGENT_ID}}|${primary_agent_id}|g" "$file"
+                sed -i '' "s|{{AI_REVIEW_AGENT_ID}}|${review_agent_id}|g" "$file"
+                sed -i '' "s|{{AI_INSTALLED_AGENTS}}|${installed_fragment}|g" "$file"
             else
                 # Linux
                 sed -i "s|{{PROJECT_NAME}}|${project_name_esc}|g" "$file"
                 sed -i "s|{{AI_PROFILE}}|${ai_profile_esc}|g" "$file"
                 sed -i "s|{{AI_PRIMARY_AGENT}}|${primary_agent_esc}|g" "$file"
                 sed -i "s|{{AI_REVIEW_AGENT}}|${review_agent_esc}|g" "$file"
+                sed -i "s|{{AI_PRIMARY_AGENT_ID}}|${primary_agent_id}|g" "$file"
+                sed -i "s|{{AI_REVIEW_AGENT_ID}}|${review_agent_id}|g" "$file"
+                sed -i "s|{{AI_INSTALLED_AGENTS}}|${installed_fragment}|g" "$file"
             fi
         fi
     done

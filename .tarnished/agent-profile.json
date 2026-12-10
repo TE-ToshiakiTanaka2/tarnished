@@ -2,6 +2,9 @@
   "ai_profile": "{{AI_PROFILE}}",
   "primary_agent": "{{AI_PRIMARY_AGENT}}",
   "review_agent": "{{AI_REVIEW_AGENT}}",
+  "primary_agent_id": "{{AI_PRIMARY_AGENT_ID}}",
+  "review_agent_id": "{{AI_REVIEW_AGENT_ID}}",
+  "installed_agents": ["{{AI_INSTALLED_AGENTS}}"],
   "workflow_source": ".tarnished/workflows",
   "roles": {
     "orchestrator": { "agent": "primary", "model": null },
