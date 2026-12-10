@@ -351,6 +351,7 @@ load_state() {
 readonly -a AGENT_DEFINITIONS=(
     "claude|Claude Code|claude|always|false|"
     "codex|Codex CLI|codex|optional|true|.codex/config.toml"
+    "agy|Antigravity CLI|agy|optional|true|.agents/mcp_config.json"
 )
 readonly -a SHARED_AGENT_DESTINATIONS=(".agents/skills")
 readonly -a AI_PROFILE_LEGACY_VALUES=("claude-main" "codex-main" "dual")
@@ -444,13 +445,18 @@ legacy_codex_evidence() {
         ordinary_path "$PROJECT_ROOT/.agents/skills" && [[ -d "$PROJECT_ROOT/.agents/skills" ]]
 }
 
-# Union of positive evidence that <id> is installed; never subtracts.
+# Union of positive evidence that <id> is installed; never subtracts. An
+# agent's own destination on disk is evidence only for the agents that predate
+# identifier keys (frozen: codex, #336 §D7); later agents are enabled by the
+# profile / manifest identifier keys alone, so a developer's own file at an
+# agent destination never enables that agent.
 agent_enabled() {
     local id="$1" destination
     local -a destinations=()
     [[ "$(agent_def_field "$id" 3)" != always ]] || return 0
     options_name_agent "$PROFILE_OPTIONS" "$id" && return 0
     options_name_agent "$MANIFEST_OPTIONS" "$id" && return 0
+    [[ "$id" == codex ]] || return 1
     IFS=',' read -r -a destinations <<< "$(agent_def_field "$id" 5)"
     for destination in "${destinations[@]}"; do
         [[ -n "$destination" ]] || continue
@@ -459,7 +465,7 @@ agent_enabled() {
             return 0
         fi
     done
-    [[ "$id" == codex ]] && legacy_codex_evidence
+    legacy_codex_evidence
 }
 
 # Any enabled agent reads the shared .agents assets, or they are installed.
@@ -515,6 +521,27 @@ row_gated_off() {
         done
     fi
     return 1
+}
+
+# Mandatory refresh rows owned by agents, derived from the definition: one
+# {src: "templates/<id>/<dst>", dst: <dst>} row per agent destination, as a
+# JSON array in definition order (#336). These are appended in code rather
+# than shipped in the default refresh.json, because only an updater that also
+# gates them (row_gated_off) may ever read them.
+agent_destination_rows() {
+    local record id destination rows="" row
+    local -a destinations=()
+    for record in "${AGENT_DEFINITIONS[@]}"; do
+        id="${record%%|*}"
+        IFS=',' read -r -a destinations <<< "$(agent_def_field "$id" 5)"
+        for destination in "${destinations[@]}"; do
+            [[ -n "$destination" ]] || continue
+            row=$(jq -nc --arg src "templates/${id}/${destination}" --arg dst "$destination" \
+                '{src: $src, dst: $dst}') || return 1
+            rows+="${row}"$'\n'
+        done
+    done
+    jq -sc '.' <<< "$rows"
 }
 
 hash_file() {
@@ -788,7 +815,7 @@ persist_state() {
 }
 
 main() {
-    local rc=0 dependency catalog_path defaults row
+    local rc=0 dependency catalog_path defaults row agent_rows
     parse_args "$@" || rc=$?
     [[ "$rc" != 1 ]] || return 1
     [[ "$rc" == 0 ]] || return 0
@@ -836,16 +863,18 @@ main() {
         fi
     fi
     # Older shipped default catalogs predate CLI settings. The current updater
-    # keeps these mandatory default targets while sourcing bytes at the selected ref.
+    # keeps these mandatory default targets while sourcing bytes at the selected ref:
+    # Claude settings plus every agent destination (derived from the definition).
     # Explicit custom/empty mappings never enter this compatibility path.
     if jq -e '.use_default_managed_paths == true' "$CONFIG_PATH" >/dev/null; then
-        CATALOG=$(jq -c '
-            reduce [{src:"templates/claude/.claude/settings.json",dst:".claude/settings.json"},
-                    {src:"templates/codex/.codex/config.toml",dst:".codex/config.toml"}][] as $setting
+        if ! agent_rows=$(agent_destination_rows) ||
+            ! CATALOG=$(jq -c --argjson agent_rows "$agent_rows" '
+            reduce ([{src:"templates/claude/.claude/settings.json",dst:".claude/settings.json"}]
+                    + $agent_rows)[] as $setting
                 (. ; if any(.[]; .dst as $dst | $setting.dst == $dst or ($setting.dst | startswith($dst + "/")))
-                     then . else . + [$setting] end)' <<< "$CATALOG") || {
-            warn 'cannot extend legacy settings catalog; inspect config and retry'; return 0;
-        }
+                     then . else . + [$setting] end)' <<< "$CATALOG"); then
+            warn 'cannot extend legacy settings catalog; inspect config and retry'; return 0
+        fi
         valid_catalog <<< "$CATALOG" || { warn 'settings catalog overlaps a customization; repair mappings and retry'; return 0; }
     fi
     # Capability gating (#335): agent-owned destinations follow that agent,

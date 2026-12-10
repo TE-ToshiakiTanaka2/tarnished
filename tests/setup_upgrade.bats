@@ -837,3 +837,67 @@ _id_options() {
         done
     done
 }
+
+# -----------------------------------------------------------------------------
+# #336: Antigravity CLI (agy)
+# -----------------------------------------------------------------------------
+
+# _fresh_project <scaffold args...>: scaffold "proj" into $SCRATCH/p and commit.
+_fresh_project() {
+    cd /
+    rm -rf "$SCRATCH/p"
+    mkdir -p "$SCRATCH/p"
+    cd "$SCRATCH/p"
+    git init -q .
+    bash "$SETUP_SH" --lang rust "$@" -y proj >/dev/null 2>&1
+    git add -A
+    git commit -q -m scaffold
+}
+
+@test "#336: --refresh and root --upgrade keep a user .agents/mcp_config.json in a Claude-only project" {
+    local mode user='{"mcpServers":{"mine":{"command":"my-server"}}}'
+    for mode in --refresh --upgrade; do
+        _fresh_project
+        mkdir -p .agents
+        printf '%s' "$user" > .agents/mcp_config.json
+        git add -A
+        git commit -q -m "user mcp config"
+        run bash "$SETUP_SH" "$mode" -y
+        if [[ "$status" -ne 0 ]]; then
+            echo "mode=$mode failed: $output" >&2
+            return 1
+        fi
+        [[ "$(cat .agents/mcp_config.json)" == "$user" ]]
+        [[ -z "$(find .tarnished -path '*/backups/*' -name mcp_config.json 2>/dev/null)" ]]
+        run jq -e '.entries | has(".agents/mcp_config.json")' .tarnished/refresh-state.json
+        [[ "$status" -ne 0 ]]
+        [[ ! -e .agents/skills ]]
+    done
+}
+
+@test "#336: --refresh and root --upgrade replace the shipped #335 updater in an agy project" {
+    local mode updater_hash
+    for mode in --refresh --upgrade; do
+        _fresh_project --primary agy --reviewer claude
+        cp "${SCRIPT_DIR}/tests/fixtures/refresh-assets.pre-336.sh" .devcontainer/scripts/refresh-assets.sh
+        updater_hash="sha256:$(sha256sum .devcontainer/scripts/refresh-assets.sh | cut -d' ' -f1)"
+        jq --arg h "$updater_hash" '.files[".devcontainer/scripts/refresh-assets.sh"] = $h' \
+            .tarnished-manifest.json > "$SCRATCH/m"
+        mv "$SCRATCH/m" .tarnished-manifest.json
+        echo '{"edited":true}' > .agents/mcp_config.json
+        git add -A
+        git commit -q -m "pre-#336 updater"
+        run bash "$SETUP_SH" "$mode" -y
+        if [[ "$status" -ne 0 ]]; then
+            echo "mode=$mode failed: $output" >&2
+            return 1
+        fi
+        cmp .devcontainer/scripts/refresh-assets.sh \
+            "${SCRIPT_DIR}/templates/core/.devcontainer/scripts/refresh-assets.sh"
+        # The current updater refreshes the agy destination (backup, then replace).
+        cmp .agents/mcp_config.json "${SCRIPT_DIR}/templates/agy/.agents/mcp_config.json"
+        [[ -n "$(find .tarnished -path '*/backups/*' -name mcp_config.json)" ]]
+        [[ -f .agents/skills/flow/references/execution-agy.md ]]
+        [[ ! -e .codex ]]
+    done
+}

@@ -90,13 +90,13 @@ _options_json() {
 @test "resolver errors use the documented texts" {
     _lib agent_selection_resolve --primary none
     assert_failure
-    assert_output --partial "Unknown agent 'none' for --primary (valid: claude, codex)"
-    _lib agent_selection_resolve --primary agy
+    assert_output --partial "Unknown agent 'none' for --primary (valid: claude, codex, agy)"
+    _lib agent_selection_resolve --primary gemini
     assert_failure
-    assert_output --partial "Unknown agent 'agy' for --primary (valid: claude, codex)"
+    assert_output --partial "Unknown agent 'gemini' for --primary (valid: claude, codex, agy)"
     _lib agent_selection_resolve --reviewer bogus
     assert_failure
-    assert_output --partial "Unknown agent 'bogus' for --reviewer (valid: claude, codex, none)"
+    assert_output --partial "Unknown agent 'bogus' for --reviewer (valid: claude, codex, agy, none)"
     _lib agent_selection_resolve --primary claude --reviewer claude
     assert_failure
     assert_output --partial "--primary and --reviewer name the same agent 'claude'; choose a different reviewer or --reviewer none"
@@ -193,7 +193,7 @@ _options_json() {
 @test "from_options: invalid identifier keys return 1" {
     local bad
     for bad in \
-        '{"primary_agent_id":"agy","review_agent_id":"none","installed_agents":["claude"]}' \
+        '{"primary_agent_id":"gemini","review_agent_id":"none","installed_agents":["claude"]}' \
         '{"primary_agent_id":"claude","review_agent_id":"none","installed_agents":"claude"}' \
         '{"primary_agent_id":"claude","review_agent_id":"none","installed_agents":["claude","claude"]}' \
         '{"primary_agent_id":"codex","review_agent_id":"codex","installed_agents":["claude","codex"]}' \
@@ -288,7 +288,7 @@ _render_profile() {
 @test "replace_placeholders fails closed on an invalid agent id" {
     local scratch bad
     scratch="$(mktemp -d)"
-    for bad in "agy none claude" "claude bogus claude" "claude none claude;rm" "none none claude"; do
+    for bad in "gemini none claude" "claude bogus claude" "claude none claude;rm" "none none claude"; do
         read -r p r i <<< "$bad"
         _render_profile "$scratch" claude-main "Claude Code" "Manual review" "$p" "$r" "$i"
         assert_failure
@@ -444,16 +444,17 @@ teardown() {
     _in_scratch
     local spec
     for spec in \
-        "--primary none|Unknown agent 'none' for --primary (valid: claude, codex)" \
-        "--reviewer agy|Unknown agent 'agy' for --reviewer (valid: claude, codex, none)" \
+        "--primary none|Unknown agent 'none' for --primary (valid: claude, codex, agy)" \
+        "--reviewer gemini|Unknown agent 'gemini' for --reviewer (valid: claude, codex, agy, none)" \
         "--primary claude --reviewer claude|--primary and --reviewer name the same agent 'claude'" \
         "--ai-profile codex-main --primary claude|--ai-profile codex-main implies primary 'codex' and reviewer 'claude'" \
         "--ai-profile codex-main --reviewer none|--ai-profile codex-main implies primary 'codex'" \
         "--ai-profile dual --reviewer none|dual is a legacy profile and cannot be combined with --primary/--reviewer" \
         "--ai-profile solo|Unknown --ai-profile 'solo' (expected: claude-main, codex-main, dual)" \
-        "--primary|--primary requires a value (one of: claude, codex)" \
-        "--reviewer|--reviewer requires a value (one of: claude, codex, none)" \
-        "--agy|Unknown option: --agy"; do
+        "--primary|--primary requires a value (one of: claude, codex, agy)" \
+        "--reviewer|--reviewer requires a value (one of: claude, codex, agy, none)" \
+        "--ai-profile dual --agy|dual is a legacy profile for Claude Code + Codex CLI and cannot install Antigravity CLI; use --primary/--reviewer instead" \
+        "--gemini|Unknown option: --gemini"; do
         # shellcheck disable=SC2086
         run bash "$SETUP_SH" --lang rust -y proj ${spec%%|*}
         assert_failure
@@ -745,4 +746,120 @@ GOLDEN_GI_CODEX='# Codex CLI (track shared config only)|# Codex Agent Skills (tr
             "$dir/.tarnished/agent-profile.json"
         assert_output "$before"
     done
+}
+
+# --- #336: Antigravity CLI (agy) ----------------------------------------------
+
+# Expected selection JSON per agy row of design #336 §Data Flow 1.
+AGY_REVIEW='{"primary":"claude","review":"agy","installed":["claude","agy"],"ai_profile":"claude-main","codex_enabled":false,"primary_display":"Claude Code","review_display":"Antigravity CLI","dual":false}'
+AGY_PRIMARY='{"primary":"agy","review":"claude","installed":["claude","agy"],"ai_profile":"claude-main","codex_enabled":false,"primary_display":"Antigravity CLI","review_display":"Claude Code","dual":false}'
+AGY_CODEX_REVIEW='{"primary":"agy","review":"codex","installed":["claude","codex","agy"],"ai_profile":"claude-main","codex_enabled":true,"primary_display":"Antigravity CLI","review_display":"Codex CLI","dual":false}'
+CODEX_AGY_REVIEW='{"primary":"codex","review":"agy","installed":["claude","codex","agy"],"ai_profile":"codex-main","codex_enabled":true,"primary_display":"Codex CLI","review_display":"Antigravity CLI","dual":false}'
+CODEX_AND_AGY='{"primary":"claude","review":"codex","installed":["claude","codex","agy"],"ai_profile":"claude-main","codex_enabled":true,"primary_display":"Claude Code","review_display":"Codex CLI","dual":false}'
+AGY_NO_REVIEW='{"primary":"agy","review":"none","installed":["claude","agy"],"ai_profile":"claude-main","codex_enabled":false,"primary_display":"Antigravity CLI","review_display":"Manual review","dual":false}'
+
+@test "#336 agy rows resolve as in the selection table" {
+    _resolves_to "$AGY_REVIEW" --install agy
+    _resolves_to "$AGY_REVIEW" --primary claude --reviewer agy
+    _resolves_to "$AGY_PRIMARY" --primary agy
+    _resolves_to "$AGY_PRIMARY" --primary agy --reviewer claude
+    _resolves_to "$AGY_CODEX_REVIEW" --primary agy --reviewer codex
+    _resolves_to "$CODEX_AGY_REVIEW" --primary codex --reviewer agy
+    _resolves_to "$CODEX_AND_AGY" --install codex --install agy
+    _resolves_to "$CODEX_AND_AGY" --install agy --install codex
+    _resolves_to "$AGY_NO_REVIEW" --primary agy --reviewer none
+}
+
+@test "#336 dual cannot install agy; dual with codex still resolves" {
+    _lib agent_selection_resolve --ai-profile dual --install agy
+    assert_failure
+    assert_output --partial "dual is a legacy profile for Claude Code + Codex CLI and cannot install Antigravity CLI; use --primary/--reviewer instead"
+    _lib agent_selection_resolve --ai-profile dual --install codex --install agy
+    assert_failure
+    _resolves_to "$ROW6" --ai-profile dual --install codex
+}
+
+@test "#336 FR-1: the four acceptance invocations scaffold and record the selection" {
+    local spec args expected
+    for spec in "--primary agy --reviewer claude|$AGY_PRIMARY" \
+        "--primary claude --reviewer agy|$AGY_REVIEW" \
+        "--primary agy --reviewer codex|$AGY_CODEX_REVIEW" \
+        "--primary codex --reviewer agy|$CODEX_AGY_REVIEW"; do
+        _in_scratch
+        args="${spec%%|*}"
+        expected="${spec#*|}"
+        # shellcheck disable=SC2086
+        HOME="$SCRATCH" run bash "$SETUP_SH" --lang rust $args -y proj
+        assert_success
+        run jq -c '{ai_profile, primary_agent_id, review_agent_id, installed_agents,
+            primary_agent, review_agent}' .tarnished/agent-profile.json
+        assert_output "$(jq -c '{ai_profile, primary_agent_id: .primary,
+            review_agent_id: .review, installed_agents: .installed,
+            primary_agent: .primary_display, review_agent: .review_display}' <<< "$expected")"
+        run jq -c '.scaffold_options | {ai_profile, codex_enabled, primary_agent_id,
+            review_agent_id, installed_agents}' .tarnished-manifest.json
+        assert_output "$(jq -c '{ai_profile, codex_enabled, primary_agent_id: .primary,
+            review_agent_id: .review, installed_agents: .installed}' <<< "$expected")"
+        # Every combination installs the agy assets; Codex ones also Codex's.
+        [[ -f .agents/mcp_config.json && -f .devcontainer/scripts/setup_agy.sh ]]
+        grep -qxF "# Antigravity CLI Setup" .devcontainer/scripts/post.sh
+        if jq -e '.codex_enabled' <<< "$expected" > /dev/null; then
+            [[ -f .codex/config.toml ]]
+            grep -qxF "# Codex CLI Setup" .devcontainer/scripts/post.sh
+        else
+            [[ ! -e .codex ]]
+        fi
+        [[ ! -e "$SCRATCH/.gemini" ]]
+        cd /
+        rm -rf "$SCRATCH"
+    done
+}
+
+@test "#336 CLI: --ai-profile dual --agy fails before any file is written" {
+    _in_scratch
+    run bash "$SETUP_SH" --lang rust --ai-profile dual --agy -y proj
+    assert_failure
+    assert_output --partial "cannot install Antigravity CLI"
+    [[ -z "$(ls -A)" ]]
+}
+
+@test "#336 agy rows round-trip through from_options, the manifest and the profile" {
+    local scratch row legacy
+    scratch="$(mktemp -d)"
+    for row in "$AGY_REVIEW" "$AGY_PRIMARY" "$AGY_CODEX_REVIEW" "$CODEX_AGY_REVIEW" \
+        "$CODEX_AND_AGY" "$AGY_NO_REVIEW"; do
+        _lib agent_selection_from_options "$(_options_json "$row")"
+        assert_success
+        _assert_json_equal "$row" "$output"
+        _populate "$scratch" "$(_manifest_options "$row")"
+        assert_success
+        _assert_json_equal "$row" "$output"
+        _write_profile "$scratch" "$row"
+        legacy="$(jq -c '{languages: [], services: [], ai_profile, codex_enabled}' <<< "$row")"
+        _populate "$scratch" "$legacy"
+        assert_success
+        _assert_json_equal "$row" "$output"
+    done
+    rm -rf "$scratch"
+}
+
+@test "#336 prompt offers agy for both roles" {
+    # primary 3 (agy); reviewer list is None, Claude Code, Codex CLI -> default claude
+    _prompt "3" ""
+    assert_success
+    _assert_json_equal "$AGY_PRIMARY" "$output"
+    _prompt "3" "3"
+    _assert_json_equal "$AGY_CODEX_REVIEW" "$output"
+    # primary 1 (claude); reviewer 3 = agy
+    _prompt "1" "3"
+    _assert_json_equal "$AGY_REVIEW" "$output"
+    _prompt "" "" -- --agy
+    _assert_json_equal "$AGY_REVIEW" "$output"
+}
+
+@test "#336 --help lists agy and --agy" {
+    run bash "$SETUP_SH" --help
+    assert_success
+    assert_output --partial "agy                 Antigravity CLI"
+    assert_output --partial "--agy               Install Antigravity CLI (optional agent; no role by itself)"
 }

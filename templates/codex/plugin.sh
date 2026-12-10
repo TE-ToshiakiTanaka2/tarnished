@@ -92,7 +92,8 @@ plugin_post_copy() {
 
     # Integrate Codex setup into post.sh
     local post_sh="${target_dir}/.devcontainer/scripts/post.sh"
-    local codex_marker="# Codex CLI Setup"
+    local codex_marker
+    codex_marker="$(agent_postsh_marker codex)"
 
     # Inserted above the Claude Code plugin block when it already exists, so the
     # order stays mise -> Claude Code -> Codex CLI -> plugins (#325): plugins

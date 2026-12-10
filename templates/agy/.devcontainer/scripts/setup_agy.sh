@@ -27,7 +27,8 @@ _agy_manual_hint() {
 _agy_auth_guidance() {
     echo "  To authenticate, run: agy   (sign in with your Google account; in a container, open the"
     echo "                               printed URL and paste the code back)"
-    echo "  Or use a Gemini API key: export GEMINI_API_KEY=<key> and set \"modelProvider\": \"gemini\" in"
+    echo "  Or use a Gemini API key: export GEMINI_API_KEY=<key> and set" \
+        "\"modelProvider\": \"gemini\" in"
     echo "                           ~/.gemini/antigravity-cli/settings.json"
     echo "  Sign-in is not persisted across container rebuilds; sign in again after a rebuild."
 }

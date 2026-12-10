@@ -93,6 +93,10 @@ assert_plugin_tracks_emitted_files() {
     assert_plugin_tracks_emitted_files "${SCRIPT_DIR}/templates/codex/plugin.sh"
 }
 
+@test "plugin_copy tracks emitted files: agy" {
+    assert_plugin_tracks_emitted_files "${SCRIPT_DIR}/templates/agy/plugin.sh"
+}
+
 @test "plugin_copy tracks emitted files: core" {
     assert_plugin_tracks_emitted_files "${SCRIPT_DIR}/templates/core/plugin.sh"
 }

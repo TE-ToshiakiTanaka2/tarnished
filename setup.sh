@@ -315,6 +315,11 @@ Examples:
     ./setup.sh --primary claude --reviewer none
                                             # Claude only, no configured reviewer
     ./setup.sh --codex --reviewer none      # Install Codex CLI without a review role
+    ./setup.sh --agy                        # Claude primary + Antigravity CLI reviewer
+    ./setup.sh --primary agy --reviewer claude
+                                            # Antigravity CLI primary + Claude Code reviewer
+    ./setup.sh --primary codex --reviewer agy
+                                            # Codex primary + Antigravity CLI reviewer
     ./setup.sh --lang rust --zed            # Rust, openable in VS Code or Zed
     ./setup.sh my-project --lang rust -y    # Non-interactive mode
 
@@ -1136,7 +1141,7 @@ parse_arguments() {
                 ;;
             -*)
                 # --<id> installs an optional agent from the agent definition
-                # (#335; today --codex). It never assigns a role by itself.
+                # (#335; --codex, --agy). It never assigns a role by itself.
                 if [[ "$1" == --* ]] && agent_is_known "${1#--}" &&
                     [[ "$(agent_field "${1#--}" install)" == "optional" ]]; then
                     AI_INSTALL_REQUESTED+=("${1#--}")

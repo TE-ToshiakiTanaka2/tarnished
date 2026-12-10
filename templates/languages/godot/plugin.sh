@@ -379,12 +379,16 @@ plugin_post_copy_shared() {
         } >> "$gitignore"
     fi
 
-    # 8. post.sh informational block, before the Codex / plugin blocks (#325).
+    # 8. post.sh informational block, before every agent CLI block and the
+    # plugin block (#325; agent markers derived from the definition, #336).
     local target_post_sh="${target_dir}/.devcontainer/scripts/post.sh"
     if [[ -f "$target_post_sh" ]]; then
         print_info "Adding Godot setup to post.sh..."
+        local -a before_markers=()
+        mapfile -t before_markers < <(agent_optional_postsh_markers)
+        before_markers+=("# Claude Code Plugin Setup")
         post_sh_add_block "$target_post_sh" "$GODOT_POSTSH_MARKER" \
-            "# Codex CLI Setup" "# Claude Code Plugin Setup" << 'EOF' \
+            "${before_markers[@]}" << 'EOF' \
             || print_warning "Could not add the Godot block to post.sh"
 if command -v godot &> /dev/null; then
     echo "Godot development environment:"

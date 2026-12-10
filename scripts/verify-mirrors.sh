@@ -67,6 +67,10 @@ check_pair "shared: .agents skills" \
 check_pair "codex: config.toml" \
     ".codex/config.toml" "templates/codex/.codex/config.toml"
 
+# --- Antigravity CLI (agy) projections vs agy template (#336) ----------------
+check_pair "agy: .agents/mcp_config.json" \
+    ".agents/mcp_config.json" "templates/agy/.agents/mcp_config.json"
+
 # --- Shared workflow source vs agent-workflows template ---------------------
 # The template ships without erd/ (generated at scaffold time from the claude
 # template) so the erd subtree is excluded from this pair.
@@ -95,6 +99,9 @@ check_pair "devcontainer: setup_plugins.sh" \
 check_pair "devcontainer: setup_codex.sh" \
     ".devcontainer/scripts/setup_codex.sh" \
     "templates/codex/.devcontainer/scripts/setup_codex.sh"
+check_pair "devcontainer: setup_agy.sh" \
+    ".devcontainer/scripts/setup_agy.sh" \
+    "templates/agy/.devcontainer/scripts/setup_agy.sh"
 check_pair "devcontainer: setup_claude.sh" \
     ".devcontainer/scripts/setup_claude.sh" \
     "templates/core/.devcontainer/scripts/setup_claude.sh"

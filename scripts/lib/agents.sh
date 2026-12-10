@@ -35,6 +35,7 @@ _AGENTS_SH_LOADED=1
 readonly -a AGENT_DEFINITIONS=(
     "claude|Claude Code|claude|always|false|"
     "codex|Codex CLI|codex|optional|true|.codex/config.toml"
+    "agy|Antigravity CLI|agy|optional|true|.agents/mcp_config.json"
 )
 readonly -a SHARED_AGENT_DESTINATIONS=(".agents/skills")
 readonly -a AI_PROFILE_LEGACY_VALUES=("claude-main" "codex-main" "dual")
@@ -151,6 +152,27 @@ agent_display_list() {
     local joined
     joined="$(printf '%s, ' "${names[@]}")"
     printf '%s\n' "${joined%, }"
+}
+
+# Print the post.sh install-block marker of an agent: "# <display> Setup"
+# (for example "# Codex CLI Setup", "# Antigravity CLI Setup").
+# Usage: agent_postsh_marker <id>
+# Returns 1 for an unknown id.
+agent_postsh_marker() {
+    local display
+    display="$(agent_field "${1:-}" display)" || return 1
+    printf '# %s Setup\n' "$display"
+}
+
+# Print the post.sh markers of every optional agent, one per line, in
+# definition order. Blocks that must stay above the agent CLI blocks use
+# these as post_sh_add_block "before" markers.
+# Usage: agent_optional_postsh_markers
+agent_optional_postsh_markers() {
+    local id
+    while IFS= read -r id; do
+        agent_postsh_marker "$id"
+    done < <(agent_optional_ids)
 }
 
 # Print the legacy ai_profile values as a comma-separated list.
@@ -302,6 +324,16 @@ agent_selection_resolve() {
                 print_error "dual is a legacy profile and cannot be combined with --primary/--reviewer"
                 return 1
             fi
+            # dual's agent set is frozen to the always agents + Codex: under
+            # dual every installed agent is primary, so installing another
+            # agent would extend dual to it (design #336 §Data Flow 1).
+            for id in "${installs[@]}"; do
+                if [[ "$id" != "codex" ]] &&
+                    [[ "$(agent_field "$id" install)" != "always" ]]; then
+                    print_error "dual is a legacy profile for ${AGENT_DUAL_PRIMARY_DISPLAY} and cannot install $(agent_field "$id" display); use --primary/--reviewer instead"
+                    return 1
+                fi
+            done
             installed+=("codex")
             _agent_selection_json "claude" "$AGENT_REVIEW_NONE" true "${installed[@]}"
             return 0
