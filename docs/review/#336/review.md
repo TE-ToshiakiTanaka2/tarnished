@@ -5,7 +5,7 @@ repository: TE-ToshiakiTanaka2/tarnished
 issue_number: 336
 review_status: complete
 reviewed_head: c9fe35aabd7b2f280ea0bd8f32c6a9723445d6e2
-verified_head: 6d9167890e203c5f9d2a02fc3c46dcdb51027297
+verified_head: 138292e05b41f6edcde62f6442d44d66f29a8157
 base_ref: develop
 base_commit: 091017ec1220d89c31b22b34c97551577d2879e1
 merge_base: 091017ec1220d89c31b22b34c97551577d2879e1
@@ -118,3 +118,7 @@ Reported by the executor and not re-run by the orchestrator: the full suite at `
 Not verified by anyone: any signed-in `agy` behaviour (checklist M1-M12 in `docs/setup.md`). The fixes are confined to the reviewer runner, the installer helper's deadline, their tests and documentation wording, and each was checked against its finding, so the review was not repeated on the fix commits.
 
 `verified_head` is `6d91678`, the documentation-only commit that aligns the design with the fixes; the last code change is `d01f77a`.
+
+### After the PR quality pass
+
+`138292e` `refactor: update stale optional-agent comments in setup.sh (#336)` changed two comments in `setup.sh` (three lines, no code). The orchestrator read the diff and moved `verified_head` to it; the executor ran `agent_selection.bats`, `plugin_agy.bats` and `setup_upgrade.bats` at that commit (100 of 100) and `verify-mirrors.sh` (identical).
