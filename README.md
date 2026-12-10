@@ -1,6 +1,6 @@
 # Tarnished
 
-Tarnished sets up and maintains a DevContainer development environment with shared Claude Code and Codex workflows. Choose language and service plugins for your project, then receive updates to the distributed AI skills, workflows and settings. The repository also includes [erd, a GitHub issue and tag CLI](docs/erd.md).
+Tarnished sets up and maintains a DevContainer development environment with shared Claude Code, Codex CLI and Antigravity CLI workflows. Choose language and service plugins for your project, then receive updates to the distributed AI skills, workflows and settings. The repository also includes [erd, a GitHub issue and tag CLI](docs/erd.md).
 
 ## First-time setup
 
@@ -11,9 +11,9 @@ mkdir my-project && cd my-project
 curl -fsSL https://raw.githubusercontent.com/TE-ToshiakiTanaka2/tarnished/develop/setup.sh | bash
 ```
 
-Follow the prompts, then open the folder in VS Code and choose **Reopen in Container**. Pass `--zed` (or answer the prompt) to also open the project in [Zed](https://zed.dev)'s dev container mode. See the [setup reference](docs/setup.md) for AI profiles, Codex workflow invocation, monorepos and Zed editor support.
+Follow the prompts, then open the folder in VS Code and choose **Reopen in Container**. Pass `--zed` (or answer the prompt) to also open the project in [Zed](https://zed.dev)'s dev container mode. See the [setup reference](docs/setup.md) for AI profiles, Codex and Antigravity CLI workflow invocation, monorepos and Zed editor support.
 
-The generated devcontainer uses no devcontainer features. Language runtimes (Node.js, Python, Rust, Go, Deno, Godot and .NET, and their package managers) are declared in the project's `mise.toml` and installed by [mise](https://mise.jdx.dev); to change a version, edit `mise.toml` and run `mise install` or rebuild the container. OS packages live in `docker/Dockerfile.dev`, and Claude Code and Codex CLI are installed from `.devcontainer/scripts/` when the container is created. Details are in [Runtime versions](docs/setup.md#runtime-versions-misetoml). Projects scaffolded before this change keep working; see [migrating a feature-based project](docs/maintenance.md#migrating-a-feature-based-project) to adopt the new layout.
+The generated devcontainer uses no devcontainer features. Language runtimes (Node.js, Python, Rust, Go, Deno, Godot and .NET, and their package managers) are declared in the project's `mise.toml` and installed by [mise](https://mise.jdx.dev); to change a version, edit `mise.toml` and run `mise install` or rebuild the container. OS packages live in `docker/Dockerfile.dev`, and Claude Code, Codex CLI and Antigravity CLI are installed from `.devcontainer/scripts/` when the container is created. Details are in [Runtime versions](docs/setup.md#runtime-versions-misetoml). Projects scaffolded before this change keep working; see [migrating a feature-based project](docs/maintenance.md#migrating-a-feature-based-project) to adopt the new layout.
 
 Godot 4 (GDScript + C#) projects can run the editor GUI inside the container on Windows 11 + WSL2 through WSLg; it is an opt-in prompt that is off by default, so the container is headless everywhere else. See [Godot](docs/setup.md#godot-gdscript--c).
 

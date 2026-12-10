@@ -54,16 +54,19 @@ Flags (additions in #263 / #265 marked):
 --module <name>              [#265] Repeatable; restrict --upgrade to the named monorepo module.
                                     Disambiguated from #263 by the absence of `:lang`.
 --add-module <name>          [#263] Add a module to an existing monorepo. Pair with --lang.
---primary <agent>            [#335] Primary agent id from the agent definition (claude, codex).
+--primary <agent>            [#335] Primary agent id from the agent definition (claude, codex, agy).
                                     Implies the agent is installed. Default: claude.
 --reviewer <agent|none>      [#335] External reviewer id, or none (no configured reviewer; /review
                                     then resolves by availability). Must differ from --primary.
                                     Default: first installed agent other than the primary, else none.
 --<agent>                    [#335] Install flag generated for every optional agent in the
-                                    definition (today: --codex). Never assigns a role by itself.
+                                    definition (--codex, --agy). Never assigns a role by itself.
 --codex                      Install Codex CLI. Alone: Claude primary + Codex reviewer (legacy alias).
+--agy                        [#336] Install Antigravity CLI. Alone: Claude primary + agy reviewer
+                                    (default-reviewer rule); with --codex the reviewer is Codex.
 --ai-profile <profile>       Legacy: claude-main (default) | codex-main | dual. --primary/--reviewer
-                                    may only restate it; dual combines with neither (#335).
+                                    may only restate it; dual combines with neither (#335) and
+                                    installs no agent outside Claude + Codex (--agy rejected, #336).
 --zed                        [#323] Add Zed editor support (customizations.zed +
                                     .zed/settings.json) alongside the VS Code setup.
                                     Additive: customizations.vscode is always kept.
@@ -120,6 +123,10 @@ Examples:
 ./setup.sh --lang rust --primary claude --reviewer codex -y              # ≡ --codex
 ./setup.sh --lang rust --primary codex --reviewer none -y                # Codex primary, no reviewer
 ./setup.sh --lang rust --codex --reviewer none -y                        # Codex installed, no role
+./setup.sh --lang rust --primary agy --reviewer claude -y                # Antigravity CLI primary (#336)
+./setup.sh --lang rust --primary claude --reviewer agy -y                # ≡ --agy
+./setup.sh --lang rust --primary agy --reviewer codex -y                 # agy primary, Codex reviewer
+./setup.sh --lang rust --primary codex --reviewer agy -y                 # Codex primary, agy reviewer
 
 # Godot 4 .NET (GDScript + C#) (#331); headless by default
 ./setup.sh --lang godot -y
@@ -350,8 +357,10 @@ Leaf library sourced by `common.sh` (after the `print_*` helpers). It replaces `
 | `agent_ids` / `agent_optional_ids` | `()` | ids in definition order (all / `optional` only) |
 | `agent_is_known` | `<id>` | 0 / 1 (`none` is never an id) |
 | `agent_field` | `<id> <display\|command\|install\|reads_shared\|destinations>` | value on stdout |
-| `agent_ids_json` / `agent_ids_text` | `()` / `[<extra>...]` | JSON array / `claude, codex[, extra]` |
-| `agent_selection_resolve` | `[--primary <id>] [--reviewer <id\|none>] [--ai-profile <p>] [--install <id>]...` | selection JSON `{primary, review, installed, ai_profile, codex_enabled, primary_display, review_display, dual}`; `print_error` + 1 on invalid/contradictory input |
+| `agent_ids_json` / `agent_ids_text` | `()` / `[<extra>...]` | JSON array / `claude, codex, agy[, extra]` |
+| `agent_postsh_marker` (#336) | `<id>` | `# <display> Setup` (e.g. `# Antigravity CLI Setup`); 1 for an unknown id |
+| `agent_optional_postsh_markers` (#336) | `()` | one marker per optional agent, definition order — before-markers for position-aware language blocks |
+| `agent_selection_resolve` | `[--primary <id>] [--reviewer <id\|none>] [--ai-profile <p>] [--install <id>]...` | selection JSON `{primary, review, installed, ai_profile, codex_enabled, primary_display, review_display, dual}`; `print_error` + 1 on invalid/contradictory input, including `dual` with an install outside always agents + `codex` (#336) |
 | `agent_selection_from_legacy` | `<ai_profile> <codex_enabled>` | selection JSON (frozen pre-#335 mapping; unknown profile → `claude-main`) |
 | `agent_selection_from_options` | `<json_object> [<codex_evidence>]` | selection JSON from a profile object or `scaffold_options`. Reads the identifier keys together with `ai_profile` from the same object. When the identifier keys are present, rendered, valid and consistent with `ai_profile`, they give `primary`, `review` and `installed`, and `ai_profile == "dual"` additionally restores the dual selection. When they are absent or unrendered, the legacy keys are used. When they are present but invalid or inconsistent, it returns 1. |
 
@@ -499,7 +508,7 @@ Loaded by `setup.sh` in `--create-manifest` and `--upgrade` modes. Provides mani
 | --- | --- | --- |
 | `MANIFEST_FILENAME` | `.tarnished-manifest.json` | Per-scope manifest filename |
 | `MANIFEST_SUPPORTED_VERSION` | `2` | Read v1 only for conservative migration; reject newer unsupported versions |
-| `MANIFEST_EXCLUDE_GLOBS` | array | FR-3 exclusion list. Merge-/dynamic-/user-owned files: `.gitignore`, `.tarnished-manifest.json`, `modules.json`, `docker-compose.yml`, `CLAUDE.md`, `AGENTS.md`, `README.md`, `.claude/settings.json`, `.claude/settings.local.json`, `.devcontainer/devcontainer.json`, `.codex/config.local.toml`. Always-latest directory-managed (#279/#281): `.claude/commands{,/*}`, `.claude/skills{,/*}`, `.claude/scripts{,/*}` and the `.local` sidecars. Always-latest file-managed (#279): `.claude/rules/shell.md`. User-owned CI / GitHub configuration (#286): `.github{,/*}`. |
+| `MANIFEST_EXCLUDE_GLOBS` | array | FR-3 exclusion list. Merge-/dynamic-/user-owned files: `.gitignore`, `.tarnished-manifest.json`, `modules.json`, `docker-compose.yml`, `CLAUDE.md`, `AGENTS.md`, `README.md`, `.claude/settings.json`, `.claude/settings.local.json`, `.devcontainer/devcontainer.json`, `.codex/config.local.toml`. Always-latest directory-managed (#279/#281): `.claude/commands{,/*}`, `.claude/skills{,/*}`, `.claude/scripts{,/*}` and the `.local` sidecars. Always-latest file-managed (#279): `.claude/rules/shell.md`; agent destinations refreshed by derived rows: `.codex/config.toml`, `.agents/mcp_config.json` (#336). User-owned CI / GitHub configuration (#286): `.github{,/*}`. |
 
 | Function | Signature | Returns | Side effects |
 | --- | --- | --- | --- |
@@ -552,6 +561,7 @@ Same idempotency contract as above. Codex appends its own block, then calls `ens
 | --- | --- | --- | --- |
 | Codex whitelist | `templates/codex/plugin.sh` | `# Codex CLI (track shared config only)` | `.codex/*` + `!.codex/config.toml` |
 | Shared `.agents` skills | `ensure_shared_agent_gitignore <target> <agent_id>` (no-op unless the agent's definition has `reads_shared=true`; first caller writes it) | `# Codex Agent Skills (track shared workflow skills)` — historical wording kept, since a marker edit re-appends the block | `.agents/*` + `!.agents/skills/` + `!.agents/skills/**` |
+| Antigravity CLI (#336) | `templates/agy/plugin.sh`, appended **after** its own `ensure_shared_agent_gitignore "$target_dir" agy` call so the re-include follows `.agents/*` | `# Antigravity CLI (track workspace MCP config)` | `!.agents/mcp_config.json` |
 
 ### `templates/languages/godot/plugin.sh::plugin_post_copy_shared` — gitignore step (#331)
 
@@ -568,9 +578,18 @@ The Codex plugin touches `${target_dir}/.gitignore` if it is missing, then only 
 
 ### Shared `.agents/skills/*` + `AGENTS.md` (source `templates/codex/`, Codex workflow parity, generalized #335)
 
-Vendor-neutral lifecycle skills read by every agent that loads `.agents/skills` (Codex CLI today). They are installed by `common.sh::install_shared_agent_assets <target_dir> <agent_id> <templates_root>` — called unconditionally by each agent plugin's `plugin_copy` with its own id, a no-op unless the definition row has `reads_shared=true`, and guarded so a run installs them once (`SHARED_AGENT_ASSETS_TARGET`). It copies `<templates_root>/codex/AGENTS.md` (`copy_with_confirm`, rendered by `replace_placeholders`) and `<templates_root>/codex/.agents/skills` (`copy_dir_with_confirm`); a missing source warns and returns 0. The source stays under `templates/codex/` because the refresh mapping `templates/codex/.agents/skills → .agents/skills` must keep its `src`: refresh state binds installed files to the full mapping, and an absent explicit `src` proves upstream removal. They mirror the Claude lifecycle names while delegating detailed behavior to `.tarnished/workflows/` and, when present, `.claude/skills/*` compatibility references.
+Vendor-neutral lifecycle skills read by every agent that loads `.agents/skills` (Codex CLI and Antigravity CLI, #336). They are installed by `common.sh::install_shared_agent_assets <target_dir> <agent_id> <templates_root>` — called unconditionally by each agent plugin's `plugin_copy` with its own id, a no-op unless the definition row has `reads_shared=true`, and guarded so a run installs them once (`SHARED_AGENT_ASSETS_TARGET`). It copies `<templates_root>/codex/AGENTS.md` (`copy_with_confirm`, rendered by `replace_placeholders`) and `<templates_root>/codex/.agents/skills` (`copy_dir_with_confirm`); a missing source warns and returns 0. The source stays under `templates/codex/` because the refresh mapping `templates/codex/.agents/skills → .agents/skills` must keep its `src`: refresh state binds installed files to the full mapping, and an absent explicit `src` proves upstream removal. They mirror the Claude lifecycle names while delegating detailed behavior to `.tarnished/workflows/` and, when present, `.claude/skills/*` compatibility references.
 
-`flow/references/execution.md` holds only shared rules (scope/continuity, erd lookup, capability-level tool mapping, the role rule, role-override resolution, delegation, independent review, verification) and routes each agent to `execution-<agent id>.md` in the same directory; `execution-codex.md` carries the Codex tool translation, session defaults, `$<skill>` invocation and the `--dangerously-bypass-approvals-and-sandbox` note. `AGENTS.md` (copy-once, project-owned afterwards) names no vendor list.
+`flow/references/execution.md` holds only shared rules (scope/continuity, erd lookup, capability-level tool mapping, the role rule, role-override resolution, delegation, independent review, verification) and routes each agent to `execution-<agent id>.md` in the same directory; `execution-codex.md` carries the Codex tool translation, session defaults, `$<skill>` invocation and the `--dangerously-bypass-approvals-and-sandbox` note. `execution-agy.md` (#336) carries the Antigravity CLI equivalents:
+
+- tool translation (Bash → `run_command`, Agent → `invoke_subagent` with the built-in `self` / `research` subagents);
+- session defaults: the user's own `/model` / `/effort`; Tarnished pins nothing and ships no repository-level `agy` settings;
+- `/issue` … `/flow` skill slash commands (`/skills reload`);
+- the erd lookup;
+- the note that `agy` is run as reviewer only through `.claude/scripts/review-agy.sh`;
+- the `--dangerously-skip-permissions` note.
+
+`agy` also discovers `.agents/mcp_config.json` (agy-owned, context7). `AGENTS.md` (copy-once, project-owned afterwards) names no vendor list.
 
 **Role rule.** `execution.md`, `AGENTS.md` and `.tarnished/workflows/README.md` carry the role rule (data-model.md, the agent-profile resolution contract) verbatim, between `<!-- role-rule:start -->` / `<!-- role-rule:end -->`. `tests/agent_definition.bats` asserts that the three spans are byte-identical. The rule lets an agent decide whether it is primary:
 
@@ -599,7 +618,7 @@ Each skill directory also carries `agents/openai.yaml` declaring `interface.disp
 | `/issue` | *(none)* |
 | `/design` | `<issue_number> [--base <branch>]` |
 | `/implement` | `<issue_number> [--base <branch>]` |
-| `/review` | `[target_branch] [--codex\|--claude\|--builtin]` |
+| `/review` | `[target_branch] [--codex\|--agy\|--claude\|--builtin]` |
 | `/pr` | `[target_branch] [--merge]` |
 | `/flow` | `[--issue N] [--base <branch>] [--from <stage>] [--merge]` |
 
@@ -673,6 +692,7 @@ Phase 2 of `.claude/skills/review/SKILL.md` resolves the reviewer from a table w
 | Id | Flags | Kind | Availability | Invocation | Model / effort source | Artifact label | When unavailable |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `codex` | `--codex` (exec), `--builtin` (built-in review, opt-in only) | external CLI | `command -v codex` | ``echo "${REVIEW_PROMPT}" \| codex exec - -C "$ISSUE_WORKTREE" --sandbox read-only -c model=… -c model_reasoning_effort=…`` (omit `-c` for `default`); builtin: `codex review --base "$BASE_COMMIT"` (no ground truths — recorded) | `ISSUE_WORKTREE/.codex/config.toml` (`default` when unset) | `Codex CLI (model: …, reasoning effort: …)` | `npm install -g @openai/codex`; `codex login` |
+| `agy` (#336) | `--agy` | external CLI | `bash .claude/scripts/review-agy.sh --probe` exits 0: binary on PATH or at `~/.local/bin/agy`, and `agy models` signed in or `GEMINI_API_KEY` set | Phase 3D: `bash <session project root>/.claude/scripts/review-agy.sh --worktree "$ISSUE_WORKTREE" --prompt-file <tmp> --meta-file <tmp>` (contract below) | the user's saved `~/.gemini/antigravity-cli/settings.json :: model` label as `<label> (configured)`, else `default`; effort always `inherited`: `agy`'s own session setting, not resolved by the runner (no `--model` / `--effort` passed) | `Antigravity CLI (model: …, reasoning effort: inherited)` | install: `curl -fsSL https://antigravity.google/cli/install.sh \| bash` (or rebuild with `--agy`); sign in: run `agy` once, or export `GEMINI_API_KEY` |
 | `claude` | `--claude` | native | only when the current session is Claude Code | `code-reviewer` subagent (general-purpose read-only subagent if absent) | session (no pin) | `Claude Code code-reviewer (…)`, marked fallback when reached by rung 4 | — |
 
 Ladder:
@@ -682,7 +702,29 @@ Ladder:
 3. **First available external row** in table order whose id is not the active session's agent.
 4. **Fallback.** In a Claude Code session, the native `code-reviewer`. Otherwise, a fresh-context read-only subagent, else labelled self-review.
 
-With a dual profile (`review_agent_id: none`), a Claude session reaches Codex at rung 3 and a Codex session reaches the fallback. Both are the pre-#335 outcomes. The Codex command and label are unchanged from #308. `argument-hint` stays `[target_branch] [--codex|--claude|--builtin]`, mirroring the flags column. No headless Claude invocation from a non-Claude session exists; the `.agents` projection keeps its fresh-context/self-review fallback for that case.
+With a dual profile (`review_agent_id: none`), a Claude session reaches Codex at rung 3 and a Codex session reaches the fallback. Both are the pre-#335 outcomes (`dual` never installs `agy`). The Codex command and label are unchanged from #308. `argument-hint` is `[target_branch] [--codex|--agy|--claude|--builtin]`, mirroring the flags column.
+
+**`.claude/scripts/review-agy.sh` (#336)**. `--probe` | `--worktree <dir> --prompt-file <file> [--meta-file <file>] [--timeout <s>=1800]`.
+
+- **Exit codes**: 0 available / review succeeded (stdout = response); 2 usage, including an invalid `--meta-file`; 3 unavailable, including a missing `jq`, `git`, `timeout`, `sha256sum` or `find`; 4 run failed, including a timeout (124 or 137) and a change scan that could not complete; 5 changed inside the worktree or its git directories.
+- **`--meta-file`**: a regular, non-symlink path whose directory exists, outside the worktree and its git directories. It is written atomically (temporary file in the same directory, then `mv -T`) with `effort: "inherited"`.
+- **Invocation**: `timeout --kill-after=30 <s> agy --input-format stream-json --output-format stream-json --disable-slash-commands --settings '<session JSON>'`, run from the worktree, with one `{"event":"user","message":{"content":<prompt>}}` line on stdin built by `jq --rawfile`. Never `-p` (argv, 128 KiB limit), `--mode`, `--model`, `--effort` or `--dangerously-skip-permissions`.
+- **Session JSON**: data-model.md `AgyReviewSettings`.
+- **Probe**: `timeout --kill-after=5 20 agy models` succeeding (124 or 137 count as a timeout), with non-empty output and no "sign in" text → account. Else a non-empty `GEMINI_API_KEY` → api-key, which adds `modelProvider: "gemini"` to the session. Else unavailable. No headless run starts unprobed, avoiding the ~61 s OAuth wait.
+- **Success**: every item is required.
+  - `agy` exit 0, not timed out.
+  - Exactly one `init` event, whose `permission_mode` is `request-review`.
+  - Exactly one `result` event, with `status == "SUCCESS"` and a non-empty response.
+  - A **complete verdict line**: a line that, apart from Markdown emphasis and whitespace, is exactly `Overall: <APPROVE|REQUEST_CHANGES|COMMENT>`. A substring elsewhere in a line does not count.
+  - No change detected inside the reviewed worktree or its git directories (`--absolute-git-dir`, `--git-common-dir`). Two checks find changes:
+    - The git fingerprint, taken with `GIT_OPTIONAL_LOCKS=0`. It covers HEAD, refs, porcelain status including untracked files, the staged and unstaged binary diff hashes, untracked-file hashes, and the ignored-entry listing at directory granularity.
+    - A ctime scan (`find -cnewer`) against a marker created just before the run. It covers content changes inside already-ignored paths, `.git/config` and deletions, and runs once more after the metadata is written.
+- **Guarantee and limits**:
+  - The runner detects any change inside those trees, independently of `agy`.
+  - Effects outside them (writes to other paths, network access) are prevented only by `agy`'s own permission rules. Those rules are documented-only and stay unverified until manual check M7 is run.
+  - Another process touching those trees during a run makes the run fail.
+  - Root could reset timestamps.
+- **Failures**: the ladder rules are shared by every row and unchanged. Exit 3 means the row is unavailable: an explicit flag stops with the hint, otherwise the ladder falls through. Exit 4/5 is a failed external run under the shared rule ("show error output, then offer the Claude-native fallback"; the `.agents` projection offers its fresh-context fallback) and is never saved as a review. That last clause is the only agy-specific addition. No headless Claude invocation from a non-Claude session exists; the `.agents` projection keeps its fresh-context/self-review fallback for that case.
 
 `/review` carries two ground truths rather than one (#312): the design document and the issue's Requirements section, with a criterion for each. Criterion 8 asks whether the implementation matches the design; criterion 9 asks whether the branch carries every requirement in the issue. Only the second can catch a requirement dropped upstream of the design — without it, a requirement lost at the `/issue` stage flows through design, implementation, and review with every check returning green.
 
@@ -727,7 +769,10 @@ is `vscode`.
 | 2 | `# Claude Code Setup` | core | `setup_claude.sh` / `setup_claude` |
 | — | language / service blocks | languages, services | unchanged mechanisms; godot's `# Godot Engine Setup` (#331) is placed by `post_sh_add_block` and is informational only (versions, export-template hint, GUI/headless mode) |
 | 3 | `# Codex CLI Setup` | codex | `setup_codex.sh` / `setup_codex` |
-| 4 | `# Claude Code Plugin Setup` | claude | `setup_plugins.sh` / `setup_plugins` |
+| 4 | `# Antigravity CLI Setup` (#336) | agy | `setup_agy.sh` / `setup_agy` |
+| 5 | `# Claude Code Plugin Setup` | claude | `setup_plugins.sh` / `setup_plugins` |
+
+Optional agent CLI markers are `agent_postsh_marker <id>` (`# <display> Setup`). Each agent plugin inserts its block before `# Claude Code Plugin Setup`, and plugins load in definition order, so the agent blocks keep definition order whichever subset is installed.
 
 **Post-create helpers** (all `.devcontainer/scripts/*.sh`, manifest-eligible,
 workspace ≡ template via `verify-mirrors.sh`):
@@ -738,6 +783,7 @@ workspace ≡ template via `verify-mirrors.sh`):
 | `npm_global_cli.sh` (core) | library: `install_npm_global_cli <display_name> <package_spec> <command>` | Skip when `<command> --version` succeeds (a stale shim fails this probe and triggers reinstall); `npm` missing → `[WARN]`; global prefix not writable → `[WARN]`, never sudo; `npm install -g` failure or still-unrunnable command (after `mise reshim`) → `[WARN]` + manual command. Returns 0. |
 | `setup_claude.sh` (core) | `setup_claude()` | `install_npm_global_cli "Claude Code" "${CLAUDE_CODE_NPM_PACKAGE:-@anthropic-ai/claude-code}" claude`; `mkdir -p ~/.claude`; missing library → `[WARN]`. Returns 0. |
 | `setup_codex.sh` (codex) | `setup_codex()` | `install_npm_global_cli "Codex CLI" "${CODEX_NPM_PACKAGE:-@openai/codex}" codex`; sign-in hint; missing library → `[WARN]`. Returns 0. |
+| `setup_agy.sh` (agy, #336) | `setup_agy()` | Skip when `~/.local/bin/agy` is executable or `agy` is on PATH; **never executes `agy`** (any run creates `~/.gemini` state). Otherwise download `${AGY_INSTALLER_URL:-https://antigravity.google/cli/install.sh}` with `curl`/`wget` (60 s) to a temp file and run `timeout --kill-after=30 600 bash <file>` (installs into `~/.local/bin`, no sudo). No downloader, no `timeout`, download failure, installer failure or timeout (124 or 137), or no binary afterwards → `[WARN]` + `curl -fsSL https://antigravity.google/cli/install.sh \| bash` hint. Prints sign-in guidance (Google sign-in via `agy`; or `GEMINI_API_KEY` + `"modelProvider": "gemini"`), the rebuild note and a PATH note. The official installer's own `agy install` step may create `~/.gemini` state; Tarnished's code writes none. Returns 0. |
 | `setup_plugins.sh` (claude) | `setup_plugins()` | See below. Returns 0. |
 
 npm globals live in mise's per-version Node prefix (user-owned, so no sudo);
@@ -803,10 +849,12 @@ earliest one (moving up over its rule line and one blank line); otherwise
 appends. Atomic temp + `mv`. Callers and before-lists: core
 (`# mise Runtime Setup` before Claude/Codex/plugin markers;
 `# Claude Code Setup` before Codex/plugin markers), codex
-(`# Codex CLI Setup` before `# Claude Code Plugin Setup`), claude
+(`# Codex CLI Setup` before `# Claude Code Plugin Setup`), agy
+(`# Antigravity CLI Setup` before `# Claude Code Plugin Setup`, #336), claude
 (`# Claude Code Plugin Setup`, append), godot (`# Godot Engine Setup` before
-`# Codex CLI Setup` / `# Claude Code Plugin Setup`, #331; the first language
-block to use the helper, in every mode). The order is therefore independent
+every `agent_optional_postsh_markers` line and `# Claude Code Plugin Setup`,
+#331, derived since #336; the first language block to use the helper, in
+every mode). The order is therefore independent
 of plugin load order.
 
 ### `/workspace/.claude/settings.json` (workspace, #261, #299)
@@ -850,13 +898,20 @@ refresh-assets.sh [--config PATH] [--project-root PATH] [--source-dir PATH]
 
 Explicit source is read-only and bypasses cache fetching; explicit root avoids targeting the setup checkout. Validate arguments, mappings, source/destination/state symlink boundaries and cache origin/cleanliness/project separation. Enumerate upstream/overlay files plus prior provenance; never mirror-delete destination trees. Unknown siblings remain intact. Currently distributed edited/unknown files require verified backups before replacement; deleted distributed targets are restored. Manifest v2 retains missing legacy helper deletion intent in optional `deleted_paths`, separately from trusted `files` hashes, until exact restored distribution bytes are adopted. Safe upstream removals require unchanged last-installed hashes, and overlay-origin content is never pruned. State persistence is atomic and only successful/exactly matched entries advance. Reconcile even at unchanged SHA.
 
-Agent gating (#335, replaces `codex_selected`): the script embeds a byte-identical copy of the `scripts/lib/agents.sh` definition block (`AGENT_DEFINITIONS`, `SHARED_AGENT_DESTINATIONS`, `AI_PROFILE_LEGACY_VALUES`; parity asserted by `tests/agent_definition.bats`). `row_gated_off` skips a catalog row whose `dst` equals or lies under a destination owned by an agent that `agent_enabled` rejects, or under a shared destination while `shared_assets_enabled` is false. `agent_enabled <id>` is a union of evidence: `always` agents; profile `installed_agents`/`primary_agent_id`/`review_agent_id`; the same manifest keys; an owned destination present on disk; and, for Codex only, the frozen `legacy_codex_evidence` (`ai_profile` ∈ {codex-main, dual}, `codex_enabled == true`, `.agents/skills` present while the profile is absent or pre-#335-shaped). Unknown ids are ignored. `shared_assets_enabled` = an enabled `reads_shared` agent, or `.agents/skills` exists. The invalid-profile warning text is unchanged. Every change to this script appends the previously shipped hash to `scripts/lib/refresh-legacy.json :: helper_hashes`.
+Agent gating (#335, replaces `codex_selected`): the script embeds a byte-identical copy of the `scripts/lib/agents.sh` definition block (`AGENT_DEFINITIONS`, `SHARED_AGENT_DESTINATIONS`, `AI_PROFILE_LEGACY_VALUES`; parity asserted by `tests/agent_definition.bats`). `row_gated_off` skips a catalog row whose `dst` equals or lies under a destination owned by an agent that `agent_enabled` rejects, or under a shared destination while `shared_assets_enabled` is false. `agent_enabled <id>` is a union of evidence:
+
+- `always` agents;
+- profile `installed_agents`/`primary_agent_id`/`review_agent_id` (field by field);
+- the same manifest keys;
+- for Codex only, the frozen pre-identifier-key evidence: an owned destination present on disk, plus `legacy_codex_evidence` (`ai_profile` ∈ {codex-main, dual}, `codex_enabled == true`, `.agents/skills` present while the profile is absent or pre-#335-shaped).
+
+Since #336, own-destination evidence is confined to that frozen Codex branch. Agents introduced after identifier keys (`agy`) are enabled by ids only, so a user-authored `.agents/mcp_config.json` in a project without `agy` is skipped (no reconcile, backup or state entry). The Codex result is identical to #335 for every input. Unknown ids are ignored. `shared_assets_enabled` = an enabled `reads_shared` agent, or `.agents/skills` exists. The invalid-profile warning text is unchanged. With `use_default_managed_paths: true` the effective catalog is the upstream default catalog, then `.claude/settings.json`, then one row per agent destination `templates/<id>/<dst> → <dst>` derived from the definition block (#336; Codex: `.codex/config.toml`, agy: `.agents/mcp_config.json`), each skipped when a row already covers the destination, then `valid_catalog`. Explicit mappings receive no derived rows. Every change to this script appends the previously shipped hash to `scripts/lib/refresh-legacy.json :: helper_hashes` (#336 appends the #335 updater, `091017e`).
 
 Dry-run prints concrete file decisions with no target/persistent-cache writes; unavailable source is an explicitly incomplete preview. Warn with recovery hints on runtime failures and return 0; only unknown CLI flags return 1. Summaries distinguish installed, backed-up, unchanged, preserved/unsafe, removals and failures, and report backup locations.
 
 ### `templates/agent-workflows/.tarnished/refresh.json`
 
-Project-owned schema 1, with optional `use_default_managed_paths`. See data-model.md for the full ownership/state contract. Defaults cover Claude assets/settings, the shared `.agents` skills and agent-owned settings (each applied per the agent gating above; sources unchanged by #335), shared lifecycle contract files and the erd projection, with nonoverlapping destination mappings and matching `.local` sidecars. The template/workspace copies and manifest exclusion lists remain synchronized. Runtime never rewrites project config/profile. Setup migrates only missing or exactly recognized legacy default catalogs; custom/empty mappings remain explicit project choices.
+Project-owned schema 1, with optional `use_default_managed_paths`. See data-model.md for the full ownership/state contract. Defaults cover Claude assets/settings, the shared `.agents` skills and Codex's `.codex/config.toml` (each applied per the agent gating above; sources unchanged by #335), shared lifecycle contract files and the erd projection. Agent destinations added after #335 (`.agents/mcp_config.json`) are not catalog rows; the current updater derives them in code (above), because already-deployed updaters read this upstream file without gating them. The catalog keeps nonoverlapping destination mappings and matching `.local` sidecars. The template/workspace copies and manifest exclusion lists remain synchronized. Runtime never rewrites project config/profile. Setup migrates only missing or exactly recognized legacy default catalogs; custom/empty mappings remain explicit project choices.
 
 ### `templates/core/plugin.sh::plugin_post_copy` — refresh-assets wiring (#279)
 
@@ -986,6 +1041,10 @@ Single mode: takes the `else` branch for all plugins → identical to today's be
 | `mise` missing or `mise install` failure on post-create | `[WARN]` + recovery command, `return 0` | `setup_mise` (#325) |
 | `npm` missing, non-writable global prefix, or `npm install -g` failure | `[WARN]` + recovery command, `return 0`; sudo never used | `install_npm_global_cli` via `setup_claude` / `setup_codex` (#325) |
 | `npm_global_cli.sh` missing | `[WARN]` + "run `setup.sh --upgrade`", `return 0` | `setup_claude` / `setup_codex` (#325) |
+| No `curl`/`wget` or `timeout`, installer download failure, installer failure or 600 s timeout (exit 124 or 137, SIGKILL 30 s after SIGTERM), no binary afterwards | `[WARN]` + `curl -fsSL https://antigravity.google/cli/install.sh \| bash` hint, `return 0`; sudo never used; `agy` never executed | `setup_agy` (#336) |
+| `--ai-profile dual` with `--agy` (or any non-dual agent install) | shell error, exit 1 | `agent_selection_resolve` (#336) |
+| `agy` reviewer: not installed / not signed in and no `GEMINI_API_KEY` | `review-agy.sh` exit 3 with hint; the row is unavailable under the shared ladder rules (explicit flag stops, otherwise falls through) | `/review` (#336) |
+| `agy` reviewer run failed / worktree changed | `review-agy.sh` exit 4 / 5; a failed external run under the shared rule (show error output, offer the Claude-native fallback), never saved as a review | `/review` (#336) |
 | `mise_toml_ensure` invalid arguments or write failure | `print_error`, return 1 → caller `print_warning` | Scaffold continues; original `mise.toml` untouched (#325) |
 | Plugin OS block without a `SHELL` anchor | `print_warning`, return 0 | `dockerfile_add_os_packages` (#325); packages listed for manual addition |
 | Target `Dockerfile.dev` predates the mise runtime layer | `print_warning` once | `execute_plugin_dockerfiles` (#325); points at docs/maintenance.md |

@@ -315,6 +315,11 @@ Examples:
     ./setup.sh --primary claude --reviewer none
                                             # Claude only, no configured reviewer
     ./setup.sh --codex --reviewer none      # Install Codex CLI without a review role
+    ./setup.sh --agy                        # Claude primary + Antigravity CLI reviewer
+    ./setup.sh --primary agy --reviewer claude
+                                            # Antigravity CLI primary + Claude Code reviewer
+    ./setup.sh --primary codex --reviewer agy
+                                            # Codex primary + Antigravity CLI reviewer
     ./setup.sh --lang rust --zed            # Rust, openable in VS Code or Zed
     ./setup.sh my-project --lang rust -y    # Non-interactive mode
 
@@ -582,8 +587,8 @@ load_plugin() {
 }
 
 # Load selected plugins in correct order. In add-module mode (#263) we skip
-# the plugins that own the shared root assets (core, claude, codex,
-# github-actions) — those were already installed during the original
+# the plugins that own the shared root assets (core, claude, the optional
+# agents, github-actions) — those were already installed during the original
 # `setup.sh --monorepo` run, and re-running their plugin_copy hooks would
 # overwrite user customizations and language-toolchain marker blocks.
 load_selected_plugins() {
@@ -634,7 +639,7 @@ load_selected_plugins() {
     fi
 
     # 5. Optional agent plugins (#335), in definition order, for every
-    #    installed optional agent (today: codex) — skipped in add-module mode
+    #    installed optional agent (codex, agy) — skipped in add-module mode
     if [[ "$skip_root_plugins" != true ]]; then
         local agent_id agent_path
         while IFS= read -r agent_id; do
@@ -1136,7 +1141,7 @@ parse_arguments() {
                 ;;
             -*)
                 # --<id> installs an optional agent from the agent definition
-                # (#335; today --codex). It never assigns a role by itself.
+                # (#335; --codex, --agy). It never assigns a role by itself.
                 if [[ "$1" == --* ]] && agent_is_known "${1#--}" &&
                     [[ "$(agent_field "${1#--}" install)" == "optional" ]]; then
                     AI_INSTALL_REQUESTED+=("${1#--}")

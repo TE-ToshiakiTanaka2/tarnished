@@ -1272,7 +1272,7 @@ _gate_case() {
     local unrendered
     unrendered="$(cat "${REPO_ROOT}/templates/agent-workflows/.tarnished/agent-profile.json")"
     local invalid='{"ai_profile":"claude-main","primary_agent_id":"claude","review_agent_id":"none","installed_agents":"claude"}'
-    local unknown='{"ai_profile":"claude-main","primary_agent_id":"claude","review_agent_id":"none","installed_agents":["claude","agy"]}'
+    local unknown='{"ai_profile":"claude-main","primary_agent_id":"claude","review_agent_id":"none","installed_agents":["claude","gemini"]}'
 
     local p
     for p in absent "$legacy" "$unrendered" "$invalid"; do
@@ -1375,4 +1375,269 @@ _gate_case() {
     # Well-formed rendered ids: .agents/skills alone no longer implies Codex.
     _gate_case '{"ai_profile":"claude-main","primary_agent_id":"claude","review_agent_id":"none","installed_agents":["claude"]}' agents no yes
     refute_output --partial 'invalid agent profile'
+}
+
+# --- #336 Antigravity CLI (agy) gating ----------------------------------------
+
+AGY_IDS='{"ai_profile":"claude-main","primary_agent_id":"agy","review_agent_id":"claude","installed_agents":["claude","agy"]}'
+CLAUDE_IDS='{"ai_profile":"claude-main","primary_agent_id":"claude","review_agent_id":"none","installed_agents":["claude"]}'
+CODEX_IDS='{"ai_profile":"claude-main","primary_agent_id":"claude","review_agent_id":"codex","installed_agents":["claude","codex"]}'
+PRE335_CODEX='{"ai_profile":"codex-main","primary_agent":"Codex CLI","review_agent":"Claude Code"}'
+USER_MCP='{"mcpServers":{"mine":{"command":"my-server"}}}'
+
+# Upstream with the agy template, the shared skills, the Codex config and the
+# Claude settings, and a project that adopts the upstream default catalog
+# (the only path on which the derived agent rows are appended).
+_agy_default_catalog() {
+    mkdir -p "$UPSTREAM_WORK/templates/agy/.agents" "$UPSTREAM_WORK/templates/codex/.agents/skills" \
+        "$UPSTREAM_WORK/templates/codex/.codex" "$UPSTREAM_WORK/templates/agent-workflows/.tarnished"
+    echo '{"mcpServers":{"context7":{"command":"npx"}}}' > "$UPSTREAM_WORK/templates/agy/.agents/mcp_config.json"
+    echo shared > "$UPSTREAM_WORK/templates/codex/.agents/skills/flow.md"
+    echo 'model = "upstream"' > "$UPSTREAM_WORK/templates/codex/.codex/config.toml"
+    echo '{"permissions":{}}' > "$UPSTREAM_WORK/templates/claude/.claude/settings.json"
+    jq '.managed_paths += [{src:"templates/codex/.agents/skills",dst:".agents/skills",overlay:".agents/skills.local"}]' \
+        "$PROJECT/.tarnished/refresh.json" > "$UPSTREAM_WORK/templates/agent-workflows/.tarnished/refresh.json"
+    commit_upstream
+    jq '.managed_paths = [] | .use_default_managed_paths = true' "$PROJECT/.tarnished/refresh.json" > "$SCRATCH/config"
+    cp "$SCRATCH/config" "$PROJECT/.tarnished/refresh.json"
+}
+
+# _agy_project <profile_json|absent> [manifest_scaffold_options_json]
+_agy_project() {
+    rm -rf "$PROJECT/.codex" "$PROJECT/.agents" "$PROJECT/.claude" "$PROJECT/.tarnished/refresh-state.json" \
+        "$PROJECT/.tarnished/backups" "$PROJECT/.tarnished-manifest.json" \
+        "$PROJECT/.tarnished/agent-profile.json"
+    [[ "$1" == absent ]] || printf '%s\n' "$1" > "$PROJECT/.tarnished/agent-profile.json"
+    if [[ -n "${2:-}" ]]; then
+        jq -n --argjson o "$2" '{manifest_version:2, scaffold_options:$o, files:{}}' \
+            > "$PROJECT/.tarnished-manifest.json"
+    fi
+}
+
+_upstream_mcp() { cat "$UPSTREAM_WORK/templates/agy/.agents/mcp_config.json"; }
+
+# The user's file is byte-identical, unbacked-up and absent from the state.
+_assert_user_mcp_untouched() {
+    assert_equal "$(cat "$PROJECT/.agents/mcp_config.json")" "$USER_MCP"
+    run find "$PROJECT/.tarnished" -path '*/backups/*' -name mcp_config.json
+    assert_output ""
+    if [[ -f "$PROJECT/.tarnished/refresh-state.json" ]]; then
+        run jq -e '.entries | has(".agents/mcp_config.json")' "$PROJECT/.tarnished/refresh-state.json"
+        assert_failure
+    fi
+}
+
+@test "#336 agy named in the profile installs .agents/mcp_config.json and the shared skills" {
+    _agy_default_catalog
+    _agy_project "$AGY_IDS"
+    run local_refresh
+    assert_success
+    assert_equal "$(cat "$PROJECT/.agents/mcp_config.json")" "$(_upstream_mcp)"
+    assert_equal "$(cat "$PROJECT/.agents/skills/flow.md")" shared
+    # agy alone never brings the Codex config.
+    assert [ ! -e "$PROJECT/.codex/config.toml" ]
+}
+
+@test "#336 agy named only in the manifest is enabled" {
+    _agy_default_catalog
+    _agy_project absent '{"ai_profile":"claude-main","codex_enabled":false,"primary_agent_id":"claude","review_agent_id":"agy","installed_agents":["claude","agy"]}'
+    run local_refresh
+    assert_success
+    assert_equal "$(cat "$PROJECT/.agents/mcp_config.json")" "$(_upstream_mcp)"
+}
+
+@test "#336 Claude-only and Codex-only projects never receive .agents/mcp_config.json" {
+    _agy_default_catalog
+    _agy_project "$CLAUDE_IDS"
+    run local_refresh
+    assert_success
+    assert [ ! -e "$PROJECT/.agents" ]
+    _agy_project "$CODEX_IDS"
+    run local_refresh
+    assert_success
+    assert [ -f "$PROJECT/.agents/skills/flow.md" ]
+    assert [ ! -e "$PROJECT/.agents/mcp_config.json" ]
+}
+
+@test "#336 an edited mcp_config.json in an agy project is backed up, then replaced" {
+    _agy_default_catalog
+    _agy_project "$AGY_IDS"
+    local_refresh >/dev/null
+    echo '{"edited":true}' > "$PROJECT/.agents/mcp_config.json"
+    run local_refresh
+    assert_success
+    assert_equal "$(cat "$PROJECT/.agents/mcp_config.json")" "$(_upstream_mcp)"
+    run find "$PROJECT/.tarnished/backups" -path '*/.agents/mcp_config.json'
+    [[ -n "$output" ]]
+    assert_equal "$(cat "$output")" '{"edited":true}'
+}
+
+@test "#336 B1: a user-authored mcp_config.json survives in every project without agy" {
+    _agy_default_catalog
+    local p
+    for p in "$CLAUDE_IDS" "$CODEX_IDS" "$PRE335_CODEX" absent; do
+        _agy_project "$p"
+        mkdir -p "$PROJECT/.agents"
+        printf '%s' "$USER_MCP" > "$PROJECT/.agents/mcp_config.json"
+        # The pre-#335 Codex shape carries .agents/skills, as such projects do.
+        [[ "$p" != "$PRE335_CODEX" ]] || mkdir -p "$PROJECT/.agents/skills"
+        run local_refresh
+        assert_success
+        _assert_user_mcp_untouched
+        # A second run (upstream unchanged) is equally inert.
+        run local_refresh
+        assert_success
+        _assert_user_mcp_untouched
+    done
+}
+
+@test "#336 B1: file presence is not agy evidence and does not open the shared gate" {
+    _agy_default_catalog
+    _agy_project absent
+    mkdir -p "$PROJECT/.agents"
+    printf '%s' "$USER_MCP" > "$PROJECT/.agents/mcp_config.json"
+    run local_refresh
+    assert_success
+    _assert_user_mcp_untouched
+    assert [ ! -e "$PROJECT/.agents/skills" ]
+    assert [ ! -e "$PROJECT/.codex" ]
+    # agent_enabled itself: the destination does not enable agy.
+    run bash -c '
+        source <(sed -n "/^# >>> agent definition >>>\$/,/^# <<< agent definition <<<\$/p;
+            /^agent_def_field() {\$/,/^}\$/p; /^options_name_agent() {\$/,/^}\$/p;
+            /^legacy_codex_evidence() {\$/,/^}\$/p; /^agent_enabled() {\$/,/^}\$/p" "$1")
+        ordinary_path() { return 0; }
+        PROJECT_ROOT="$2" PROFILE_OPTIONS="" MANIFEST_OPTIONS="" PROFILE_HAS_IDS=false
+        agent_enabled agy && echo agy-enabled
+        agent_enabled codex || echo codex-disabled
+        mkdir -p "$2/.codex" && : > "$2/.codex/config.toml"
+        agent_enabled codex && echo codex-enabled-by-destination' _ "$SCRIPT" "$PROJECT"
+    assert_output $'codex-disabled\ncodex-enabled-by-destination'
+}
+
+@test "#336 workspace shape: unrendered profile leaves mcp_config.json alone and refreshes skills" {
+    _agy_default_catalog
+    _agy_project "$(cat "${REPO_ROOT}/templates/agent-workflows/.tarnished/agent-profile.json")"
+    mkdir -p "$PROJECT/.agents/skills"
+    printf '%s' "$USER_MCP" > "$PROJECT/.agents/mcp_config.json"
+    run local_refresh
+    assert_success
+    _assert_user_mcp_untouched
+    assert_equal "$(cat "$PROJECT/.agents/skills/flow.md")" shared
+}
+
+@test "#336 malformed agy profile: a well-formed id field still enables agy" {
+    _agy_default_catalog
+    _agy_project '{"ai_profile":"claude-main","primary_agent_id":"agy","review_agent_id":"claude","installed_agents":"agy"}'
+    run local_refresh
+    assert_success
+    assert_output --partial 'invalid agent profile; preserving installed capabilities'
+    assert_equal "$(cat "$PROJECT/.agents/mcp_config.json")" "$(_upstream_mcp)"
+}
+
+@test "#336 malformed agy profile: no remaining evidence keeps the live file and its state entry" {
+    _agy_default_catalog
+    _agy_project "$AGY_IDS"
+    local_refresh >/dev/null
+    local entry_before
+    entry_before="$(jq -cS '.entries[".agents/mcp_config.json"]' "$PROJECT/.tarnished/refresh-state.json")"
+    [[ "$entry_before" != null ]]
+    # Every identifier field malformed, no manifest; upstream moves on.
+    printf '%s\n' '{"ai_profile":"claude-main","primary_agent_id":5,"review_agent_id":5,"installed_agents":"agy"}' \
+        > "$PROJECT/.tarnished/agent-profile.json"
+    echo '{"mcpServers":{"v2":{}}}' > "$UPSTREAM_WORK/templates/agy/.agents/mcp_config.json"
+    echo shared-v2 > "$UPSTREAM_WORK/templates/codex/.agents/skills/flow.md"
+    commit_upstream
+    run local_refresh
+    assert_success
+    assert_output --partial 'invalid agent profile; preserving installed capabilities; repair profile when convenient'
+    assert_equal "$(cat "$PROJECT/.agents/mcp_config.json")" '{"mcpServers":{"context7":{"command":"npx"}}}'
+    assert_equal "$(jq -cS '.entries[".agents/mcp_config.json"]' "$PROJECT/.tarnished/refresh-state.json")" \
+        "$entry_before"
+    run find "$PROJECT/.tarnished" -path '*/backups/*' -name mcp_config.json
+    assert_output ""
+    assert_equal "$(cat "$PROJECT/.agents/skills/flow.md")" shared-v2
+}
+
+@test "#336 Codex evidence is unchanged: destination on disk and the 071986d profile" {
+    _agy_default_catalog
+    _agy_project absent
+    mkdir -p "$PROJECT/.codex"
+    echo 'model = "mine"' > "$PROJECT/.codex/config.toml"
+    run local_refresh
+    assert_success
+    assert_equal "$(cat "$PROJECT/.codex/config.toml")" 'model = "upstream"'
+    _agy_project '{"ai_profile":"codex-main","installed_agents":"codex"}'
+    run local_refresh
+    assert_success
+    assert_equal "$(cat "$PROJECT/.codex/config.toml")" 'model = "upstream"'
+    assert [ ! -e "$PROJECT/.agents/mcp_config.json" ]
+}
+
+@test "#336 custom mappings never receive the derived agy row" {
+    mkdir -p "$UPSTREAM_WORK/templates/agy/.agents"
+    echo '{}' > "$UPSTREAM_WORK/templates/agy/.agents/mcp_config.json"
+    commit_upstream
+    _agy_project "$AGY_IDS"
+    run local_refresh
+    assert_success
+    assert [ ! -e "$PROJECT/.agents" ]
+    assert [ -f "$PROJECT/.claude/skills/issue.md" ]
+}
+
+@test "#336 a catalog that already maps .codex/config.toml gets no duplicate row" {
+    _agy_default_catalog
+    jq '.managed_paths += [{src:"templates/codex/.codex/config.toml",dst:".codex/config.toml",overlay:null}]' \
+        "$UPSTREAM_WORK/templates/agent-workflows/.tarnished/refresh.json" > "$SCRATCH/catalog"
+    cp "$SCRATCH/catalog" "$UPSTREAM_WORK/templates/agent-workflows/.tarnished/refresh.json"
+    commit_upstream
+    _agy_project '{"ai_profile":"claude-main","primary_agent_id":"agy","review_agent_id":"codex","installed_agents":["claude","codex","agy"]}'
+    run local_refresh
+    assert_success
+    refute_output --partial 'overlaps'
+    refute_output --partial 'cannot extend'
+    assert_equal "$(cat "$PROJECT/.codex/config.toml")" 'model = "upstream"'
+    assert_equal "$(cat "$PROJECT/.agents/mcp_config.json")" "$(_upstream_mcp)"
+}
+
+@test "#336 the pre-#336 updater fixture is the hash recorded in refresh-legacy.json" {
+    local fixture="${REPO_ROOT}/tests/fixtures/refresh-assets.pre-336.sh" hash
+    hash="sha256:$(sha256sum "$fixture" | cut -d' ' -f1)"
+    run jq -e --arg h "$hash" \
+        '.helper_hashes | any(.commit == "091017ec1220d89c31b22b34c97551577d2879e1" and .sha256 == $h)' \
+        "${REPO_ROOT}/scripts/lib/refresh-legacy.json"
+    assert_success
+    # The #335 entry is kept as it was.
+    run jq -e '.helper_hashes | any(.commit == "0860b09decdf69c80dcf4cc4487be7a1e160fc18" and
+        .sha256 == "sha256:dfdee22faf57865df68efbaf5d82f82bd4b2bedba81ebc8f8a3e80d5aef750a1")' \
+        "${REPO_ROOT}/scripts/lib/refresh-legacy.json"
+    assert_success
+}
+
+@test "#336 the pre-#336 updater against the new upstream: no mcp_config.json, no Codex config" {
+    _agy_default_catalog
+    cp "${REPO_ROOT}/tests/fixtures/refresh-assets.pre-336.sh" "$SUT"
+    _agy_project "$CLAUDE_IDS"
+    run local_refresh
+    assert_success
+    assert [ ! -e "$PROJECT/.agents" ]
+    _agy_project "$AGY_IDS"
+    mkdir -p "$PROJECT/.agents/skills"
+    run local_refresh
+    assert_success
+    assert_equal "$(cat "$PROJECT/.agents/skills/flow.md")" shared
+    assert [ ! -e "$PROJECT/.agents/mcp_config.json" ]
+    assert [ ! -e "$PROJECT/.codex" ]
+}
+
+@test "#336 agent destinations are excluded from manifest tracking" {
+    run bash -c 'source "$1"
+        while IFS= read -r id; do
+            IFS="," read -r -a dsts <<< "$(agent_field "$id" destinations)"
+            for dst in "${dsts[@]}"; do
+                [[ -n "$dst" ]] || continue
+                printf "%s\n" "${MANIFEST_EXCLUDE_GLOBS[@]}" | grep -qxF "$dst" || { echo "missing $dst"; exit 1; }
+            done
+        done < <(agent_ids)' _ "$COMMON_SH"
+    assert_success
 }

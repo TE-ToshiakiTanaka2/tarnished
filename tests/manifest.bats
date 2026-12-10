@@ -651,7 +651,7 @@ apply_fixture() {
 @test "manifest rejects invalid or inconsistent agent identifier keys" {
     local options
     for options in \
-        '{"primary_agent_id":"agy","review_agent_id":"none","installed_agents":["claude","agy"]}' \
+        '{"primary_agent_id":"gemini","review_agent_id":"none","installed_agents":["claude","gemini"]}' \
         '{"primary_agent_id":"claude","review_agent_id":"none","installed_agents":"claude"}' \
         '{"primary_agent_id":"claude","review_agent_id":"none","installed_agents":["claude","claude"]}' \
         '{"primary_agent_id":"codex","review_agent_id":"codex","installed_agents":["claude","codex"]}' \

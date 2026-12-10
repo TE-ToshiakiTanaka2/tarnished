@@ -262,6 +262,15 @@ if [[ -f "${SCRIPT_DIR}/setup_codex.sh" ]]; then
 fi
 
 # -----------------------------------------------------------------------------
+# Antigravity CLI Setup
+# -----------------------------------------------------------------------------
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [[ -f "${SCRIPT_DIR}/setup_agy.sh" ]]; then
+    source "${SCRIPT_DIR}/setup_agy.sh"
+    setup_agy
+fi
+
+# -----------------------------------------------------------------------------
 # Claude Code Plugin Setup
 # -----------------------------------------------------------------------------
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

@@ -10,6 +10,9 @@
   "workspaceFolder": "/workspace",
   "shutdownAction": "stopCompose",
   "remoteUser": "vscode",
+  "remoteEnv": {
+    "PATH": "${containerEnv:PATH}:/home/vscode/.local/bin"
+  },
   "postCreateCommand": "bash .devcontainer/scripts/post.sh",
   "postStartCommand": "bash .devcontainer/scripts/refresh-assets.sh || true",
   "customizations": {

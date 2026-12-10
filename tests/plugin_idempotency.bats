@@ -102,6 +102,10 @@ assert_plugin_post_copy_idempotent() {
     assert_plugin_post_copy_idempotent "${SCRIPT_DIR}/templates/codex/plugin.sh"
 }
 
+@test "post_copy idempotent: agy" {
+    assert_plugin_post_copy_idempotent "${SCRIPT_DIR}/templates/agy/plugin.sh"
+}
+
 @test "post_copy idempotent: core" {
     assert_plugin_post_copy_idempotent "${SCRIPT_DIR}/templates/core/plugin.sh"
 }

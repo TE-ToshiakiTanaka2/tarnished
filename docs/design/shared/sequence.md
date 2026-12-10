@@ -93,6 +93,8 @@ sequenceDiagram
     participant SC as setup_claude.sh
     participant NPM as npm_global_cli.sh
     participant SX as setup_codex.sh
+    participant SA as setup_agy.sh
+    participant Inst as agy official installer
     participant SP as setup_plugins.sh
     participant Claude as claude CLI
 
@@ -126,6 +128,16 @@ sequenceDiagram
     Post->>SX: source then setup_codex (only with --codex)
     SX->>NPM: install_npm_global_cli "Codex CLI" pkg codex
     SX-->>Post: return 0
+    Post->>SA: source then setup_agy (only with agy installed, #336)
+    alt ~/.local/bin/agy executable or agy on PATH (never executed)
+        SA-->>Post: already installed + sign-in guidance, return 0
+    else needs install
+        SA->>SA: curl/wget AGY_INSTALLER_URL to a temp file (60 s)
+        SA->>Inst: timeout --kill-after=30 600 bash installer (124 or 137 = timeout) (into ~/.local/bin, no sudo)
+        Inst->>Inst: sha512 verify, copy binary, agy install || true (CLI creates ~/.gemini state)
+        Inst-->>SA: exit status
+        SA-->>Post: installed + guidance, or [WARN] + manual hint, return 0
+    end
     Post->>SP: source then setup_plugins
     SP-->>Post: see "Claude plugin fallback" below, return 0
     Post-->>Builder: post-create complete
@@ -133,7 +145,10 @@ sequenceDiagram
 
 Order is load-bearing: a Node change in `mise.toml` installs a new Node in
 `setup_mise`, which drops npm globals, so `setup_claude` and `setup_codex`
-must run after it and before `setup_plugins` needs `claude`.
+must run after it and before `setup_plugins` needs `claude`. `setup_agy`
+(#336) has no Node dependency; it sits with the agent CLI blocks, after
+Codex, by definition order. `agy` reaches PATH in new terminals through the
+agy flavor's `remoteEnv` overlay (`~/.local/bin`).
 
 ## Godot flavor: GUI opt-in and container launch (#331)
 
@@ -323,7 +338,7 @@ sequenceDiagram
     Migration-->>Design: shared/ seeded, resume normal flow
 ```
 
-## Codex CLI install in devcontainer + `/review` reviewer resolution (#261, #335)
+## Agent CLI install in devcontainer + `/review` reviewer resolution (#261, #335, #336)
 
 Two phases: (a) `setup_codex` runs during devcontainer post-create to make `codex` available on `$PATH`; (b) every subsequent `/review` invocation streams a prompt to `codex exec` and captures the result. Phase (a) is system-wide for any project that ships `setup_codex.sh` (workspace + downstream Codex-flavor projects); since #325 it delegates to the shared `npm_global_cli.sh::install_npm_global_cli` (detailed in "Container build and post-create" above) and runs after `setup_claude`, before `setup_plugins`. The sudo decision tree of `docs/design/#261/flowchart.md` no longer applies: the helper never uses sudo.
 
@@ -362,8 +377,10 @@ sequenceDiagram
     participant Profile as .tarnished/agent-profile.json
     participant ConfTOML as .codex/config.toml
     participant Agents as AGENTS.md
+    participant Runner as .claude/scripts/review-agy.sh
+    participant Agy as agy CLI
 
-    Dev->>Claude: /review [--codex|--claude|--builtin]
+    Dev->>Claude: /review [--codex|--agy|--claude|--builtin]
     alt reviewer flag given
         Claude->>Claude: select the reviewer-table row declaring the flag
     else no flag
@@ -382,12 +399,33 @@ sequenceDiagram
         Claude->>Claude: save to docs/review/#{issue}/review.md with the row's artifact label
         Claude->>Claude: apply fixes, commit
         Claude-->>Dev: review summary + applied fixes
+    else agy row selected (#336)
+        Claude->>Runner: --probe (availability for every rung)
+        Runner->>Agy: timeout --kill-after=5 20 agy models (else GEMINI_API_KEY → api-key)
+        alt probe exit 3
+            Runner-->>Claude: not installed / not signed in
+            Claude-->>Dev: row unavailable, explicit flag stops with the hint, otherwise the ladder falls through
+        else probe exit 0
+            Claude->>Claude: collect git diff + design.md + issue Requirements, write prompt to a temp file
+            Claude->>Runner: --worktree ISSUE_WORKTREE --prompt-file --meta-file
+            Runner->>Runner: session settings (saved rules + deny write/command/mcp/url), scan roots (worktree + git dirs), fingerprint F1, change-scan marker
+            Runner->>Agy: one stream-json user line on stdin, --settings, --disable-slash-commands (timeout)
+            Agy-->>Runner: NDJSON events incl. one result {status, response}
+            Runner->>Runner: ctime scan + fingerprint F2, then the success predicate (one init with request-review, one SUCCESS result, complete Overall line)
+            alt exit 0
+                Runner-->>Claude: response + meta (model label configured or default, effort inherited)
+                Claude->>Claude: save review.md with "Antigravity CLI (model: …, reasoning effort: inherited)"
+            else exit 4 (run failed) or 5 (changed inside the worktree or git dirs)
+                Runner-->>Claude: reason
+                Claude-->>Dev: failed external run, never saved, show error output and offer the Claude-native fallback
+            end
+        end
     else native row selected
         Claude->>Claude: code-reviewer subagent (session model/effort), label marks fallback when reached by rung 4
     end
 ```
 
-Since #335 the reviewer is resolved from the reviewer table in `.claude/skills/review/SKILL.md` (one row per reviewer: flags, availability, invocation, model/effort source, label) by identifier, rather than by a Codex-specific rung; the Codex invocation and label are unchanged. A later reviewer (#336's `agy`) adds a row, not a branch in this sequence. A non-Claude session follows the same ladder from `.agents/skills/review`. It skips its own CLI at the "first available external row" step and has no native Claude row, so it ends at a fresh-context read-only subagent or labelled self-review. With a dual profile (`review_agent_id: none`), a Claude session therefore reaches Codex and a Codex session reaches the fresh-context fallback, as before #335.
+Since #335 the reviewer is resolved from the reviewer table in `.claude/skills/review/SKILL.md` (one row per reviewer: flags, availability, invocation, model/effort source, label) by identifier, rather than by a Codex-specific rung; the Codex invocation and label are unchanged. Antigravity CLI (#336) is the second external row (table order `codex`, `agy`, `claude`). Its invocation goes through the runner script so that the probe, the read-only session settings, the success predicate and the worktree check are code, not prose. A review counts only when every check passes. A non-Claude session follows the same ladder from `.agents/skills/review`. It skips its own CLI at the "first available external row" step and has no native Claude row, so it ends at a fresh-context read-only subagent or labelled self-review. With a dual profile (`review_agent_id: none`), a Claude session therefore reaches Codex and a Codex session reaches the fresh-context fallback, as before #335.
 
 ## Agent selection at scaffold time (#335)
 
@@ -403,7 +441,7 @@ sequenceDiagram
 
     User->>Setup: --primary / --reviewer / --<id> / --ai-profile (or TTY prompts)
     Setup->>Agents: agent_selection_resolve(...)
-    alt invalid id, primary = reviewer, legacy contradiction
+    alt invalid id, primary = reviewer, legacy contradiction, dual + non-dual install (#336)
         Agents-->>Setup: print_error, 1
         Setup-->>User: exit 1
     else valid
@@ -657,8 +695,12 @@ sequenceDiagram
     Caller->>Refresh: Refresh explicit/discovered project root
     Refresh->>Project: Read project config/profile without replacing choices
     Refresh->>Source: Resolve distribution and default/custom catalog
+    opt use_default_managed_paths true
+        Refresh->>Refresh: Append .claude/settings.json + one row per agent destination (templates/<id>/<dst>, #336)
+    end
+    Refresh->>Project: Compute agent gates (profile/manifest ids, Codex only: owned destination + frozen rules)
     Refresh->>State: Validate prior installed provenance
-    loop Active mappings and owned entries
+    loop Active mappings and owned entries (rows of disabled agents skipped)
         Refresh->>Source: Enumerate regular source/overlay candidate
         Refresh->>Project: Validate boundaries and compare current hash
         alt Currently distributed candidate

@@ -16,18 +16,18 @@ _agents() {
     run bash -c 'set -e; source "$1/scripts/lib/common.sh"; source "$1/scripts/lib/agents.sh";
         source "$1/scripts/lib/common.sh"; agent_ids' _ "$SCRIPT_DIR"
     assert_success
-    assert_output $'claude\ncodex'
+    assert_output $'claude\ncodex\nagy'
 }
 
-@test "accessors report both shipped rows" {
+@test "accessors report every shipped row" {
     _agents agent_optional_ids
-    assert_output "codex"
+    assert_output $'codex\nagy'
     _agents agent_always_ids
     assert_output "claude"
     _agents agent_ids_json
-    assert_output '["claude","codex"]'
+    assert_output '["claude","codex","agy"]'
     _agents agent_ids_text none
-    assert_output "claude, codex, none"
+    assert_output "claude, codex, agy, none"
     _agents agent_field claude display
     assert_output "Claude Code"
     _agents agent_field codex display
@@ -42,6 +42,29 @@ _agents() {
     assert_output ""
     _agents agent_field codex destinations
     assert_output ".codex/config.toml"
+    _agents agent_field agy display
+    assert_output "Antigravity CLI"
+    _agents agent_field agy command
+    assert_output "agy"
+    _agents agent_field agy install
+    assert_output "optional"
+    _agents agent_field agy reads_shared
+    assert_output "true"
+    _agents agent_field agy destinations
+    assert_output ".agents/mcp_config.json"
+}
+
+@test "post.sh markers are derived from the display names" {
+    _agents agent_postsh_marker codex
+    assert_output "# Codex CLI Setup"
+    _agents agent_postsh_marker agy
+    assert_output "# Antigravity CLI Setup"
+    _agents agent_postsh_marker claude
+    assert_output "# Claude Code Setup"
+    _agents agent_postsh_marker gemini
+    assert_failure
+    _agents agent_optional_postsh_markers
+    assert_output $'# Codex CLI Setup\n# Antigravity CLI Setup'
 }
 
 @test "none and unknown ids are rejected" {
@@ -49,11 +72,11 @@ _agents() {
     assert_success
     _agents agent_is_known none
     assert_failure
-    _agents agent_is_known agy
+    _agents agent_is_known gemini
     assert_failure
     _agents agent_is_known ""
     assert_failure
-    _agents agent_field agy display
+    _agents agent_field gemini display
     assert_failure
     _agents agent_field codex colour
     assert_failure
@@ -140,18 +163,32 @@ _definition_block() {
     done
 }
 
-@test "every agent-owned and shared destination is a default refresh catalog dst" {
+@test "every agent destination has a template source and a derived updater row" {
+    # #336: agent destinations are appended in updater code (not default
+    # refresh.json rows), as templates/<id>/<dst> -> <dst>.
     run bash -c '
         source "$1/scripts/lib/common.sh"
-        catalog="$1/templates/agent-workflows/.tarnished/refresh.json"
+        updater="$1/templates/core/.devcontainer/scripts/refresh-assets.sh"
+        rows=$(bash -c "source <(sed -n \"/^# >>> agent definition >>>\$/,/^# <<< agent definition <<<\$/p;/^agent_def_field() {\$/,/^}\$/p;/^agent_destination_rows() {\$/,/^}\$/p\" \"\$1\"); agent_destination_rows" _ "$updater")
+        [[ -n "$rows" ]] || { echo "no rows"; exit 1; }
         while IFS= read -r id; do
             IFS="," read -r -a dsts <<< "$(agent_field "$id" destinations)"
             for dst in "${dsts[@]}" ; do
                 [[ -n "$dst" ]] || continue
-                jq -e --arg d "$dst" "any(.managed_paths[]; .dst == \$d)" "$catalog" >/dev/null ||
-                    { echo "missing $dst"; exit 1; }
+                [[ -e "$1/templates/$id/$dst" ]] || { echo "missing source templates/$id/$dst"; exit 1; }
+                jq -e --arg s "templates/$id/$dst" --arg d "$dst" \
+                    "any(.[]; .src == \$s and .dst == \$d)" <<< "$rows" >/dev/null ||
+                    { echo "no derived row for $dst"; exit 1; }
             done
         done < <(agent_ids)
+    ' _ "$SCRIPT_DIR"
+    assert_success
+}
+
+@test "every shared destination is a default refresh catalog dst" {
+    run bash -c '
+        source "$1/scripts/lib/common.sh"
+        catalog="$1/templates/agent-workflows/.tarnished/refresh.json"
         for dst in "${SHARED_AGENT_DESTINATIONS[@]}"; do
             jq -e --arg d "$dst" "any(.managed_paths[]; .dst == \$d)" "$catalog" >/dev/null ||
                 { echo "missing $dst"; exit 1; }

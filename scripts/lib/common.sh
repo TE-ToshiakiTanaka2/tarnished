@@ -175,6 +175,9 @@ if ! declare -p MANIFEST_EXCLUDE_GLOBS &>/dev/null; then
         ".agents/skills/*"
         ".agents/skills.local"
         ".agents/skills.local/*"
+        # Agent-owned refresh destinations appended in updater code from the
+        # agent definition (not default refresh.json rows; #336).
+        ".agents/mcp_config.json"
         ".tarnished/workflows/issue.md"
         ".tarnished/workflows/flow.md"
         ".tarnished/workflows/implement.md"

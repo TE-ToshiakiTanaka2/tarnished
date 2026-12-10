@@ -15,6 +15,10 @@
     {
       "commit": "0860b09decdf69c80dcf4cc4487be7a1e160fc18",
       "sha256": "sha256:dfdee22faf57865df68efbaf5d82f82bd4b2bedba81ebc8f8a3e80d5aef750a1"
+    },
+    {
+      "commit": "091017ec1220d89c31b22b34c97551577d2879e1",
+      "sha256": "sha256:283e4053a0f37b85ced2ed52e8ab79947c2b786150502c4d2a036735645346a5"
     }
   ],
   "managed_path_catalogs": [
