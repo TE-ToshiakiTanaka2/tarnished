@@ -633,3 +633,42 @@ apply_fixture() {
     [[ "$output" == *'Manifest replacement changed or failed'* ]]
     [[ -d "$SCRATCH/.tarnished-manifest.json" ]]
 }
+
+# -----------------------------------------------------------------------------
+# #335 agent identifier keys in scaffold_options
+# -----------------------------------------------------------------------------
+
+@test "manifest accepts legacy-shape and identifier-shape scaffold options" {
+    manifest_options_valid '{"ai_profile":"claude-main","codex_enabled":true}'
+    manifest_options_valid '{"ai_profile":"codex-main","codex_enabled":true,"primary_agent_id":"codex","review_agent_id":"none","installed_agents":["claude","codex"]}'
+    manifest_options_valid '{"ai_profile":"claude-main","codex_enabled":false,"primary_agent_id":"claude","review_agent_id":"none","installed_agents":["claude"]}'
+    # row 6: dual with claude/none/[claude, codex]
+    manifest_options_valid '{"ai_profile":"dual","codex_enabled":true,"primary_agent_id":"claude","review_agent_id":"none","installed_agents":["claude","codex"]}'
+    # codex_enabled is not tied to installed_agents (.codex/config.toml deleted)
+    manifest_options_valid '{"ai_profile":"claude-main","codex_enabled":false,"primary_agent_id":"claude","review_agent_id":"codex","installed_agents":["claude","codex"]}'
+}
+
+@test "manifest rejects invalid or inconsistent agent identifier keys" {
+    local options
+    for options in \
+        '{"primary_agent_id":"agy","review_agent_id":"none","installed_agents":["claude","agy"]}' \
+        '{"primary_agent_id":"claude","review_agent_id":"none","installed_agents":"claude"}' \
+        '{"primary_agent_id":"claude","review_agent_id":"none","installed_agents":["claude","claude"]}' \
+        '{"primary_agent_id":"codex","review_agent_id":"codex","installed_agents":["claude","codex"]}' \
+        '{"primary_agent_id":"codex","review_agent_id":"none","installed_agents":["claude"]}' \
+        '{"primary_agent_id":"claude"}' \
+        '{"primary_agent_id":"claude","review_agent_id":"none"}' \
+        '{"ai_profile":"dual","primary_agent_id":"claude","review_agent_id":"codex","installed_agents":["claude","codex"]}' \
+        '{"ai_profile":"dual","primary_agent_id":"codex","review_agent_id":"claude","installed_agents":["claude","codex"]}' \
+        '{"ai_profile":"codex-main","primary_agent_id":"claude","review_agent_id":"none","installed_agents":["claude"]}'; do
+        if manifest_options_valid "$options"; then
+            fail "accepted: $options"
+        fi
+        jq -n --argjson options "$options" '{manifest_version:1,
+            tarnished_version:"v1",tarnished_commit:"abc",created_at:"2026-01-01",
+            scaffold_options:$options,files:{}}' > "$SCRATCH/.tarnished-manifest.json"
+        run manifest_read "$SCRATCH"
+        [[ "$status" -ne 0 ]]
+        [[ "$output" == *'Invalid manifest scaffold options'* ]]
+    done
+}

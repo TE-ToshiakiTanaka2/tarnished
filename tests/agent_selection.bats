@@ -297,3 +297,103 @@ _render_profile() {
     done
     rm -rf "$scratch"
 }
+
+# --- Maintenance read-back (Step 4) -------------------------------------------
+
+# _populate <target_dir> <scaffold_options_json>: run
+# populate_setup_state_from_manifest against <target_dir> and print the
+# resulting globals as a selection-shaped JSON object.
+_populate() {
+    run bash -c '
+        source "$1/setup.sh"
+        UPGRADE_TARGET_DIR="$2"
+        populate_setup_state_from_manifest "$(jq -n --argjson o "$3" "{scaffold_options:\$o}")" true
+        jq -cn --arg p "$AI_PRIMARY_ID" --arg r "$AI_REVIEW_ID" --arg a "$AI_PROFILE" \
+            --argjson c "$CODEX_ENABLED" --arg pd "$AI_PRIMARY_AGENT" --arg rd "$AI_REVIEW_AGENT" \
+            --arg i "${AI_INSTALLED_AGENTS[*]}" \
+            "{primary:\$p, review:\$r, ai_profile:\$a, codex_enabled:\$c,
+              primary_display:\$pd, review_display:\$rd, installed:(\$i | split(\" \")),
+              dual:(\$a == \"dual\")}"' _ "$SCRIPT_DIR" "$@"
+}
+
+# _manifest_options <selection_json>: the scaffold_options a scaffold of this
+# row records (legacy keys plus identifier keys).
+_manifest_options() {
+    jq -c '{languages: [], services: [], ai_profile, codex_enabled,
+        primary_agent_id: .primary, review_agent_id: .review, installed_agents: .installed}' <<< "$1"
+}
+
+# _write_profile <dir> <selection_json> [strip_ids]
+_write_profile() {
+    mkdir -p "$1/.tarnished"
+    if [[ "${3:-}" == strip ]]; then
+        jq '{ai_profile, primary_agent: .primary_display, review_agent: .review_display}' \
+            <<< "$2" > "$1/.tarnished/agent-profile.json"
+    else
+        jq '{ai_profile, primary_agent: .primary_display, review_agent: .review_display,
+            primary_agent_id: .primary, review_agent_id: .review,
+            installed_agents: .installed}' <<< "$2" > "$1/.tarnished/agent-profile.json"
+    fi
+}
+
+@test "read-back: every row round-trips from manifest identifier keys" {
+    local scratch row
+    scratch="$(mktemp -d)"
+    for row in "$ROW1" "$ROW2" "$ROW3" "$ROW4" "$ROW5" "$ROW6"; do
+        _populate "$scratch" "$(_manifest_options "$row")"
+        assert_success
+        _assert_json_equal "$row" "$output"
+    done
+    rm -rf "$scratch"
+}
+
+@test "read-back: every row round-trips from the profile when the manifest is legacy-shaped" {
+    local scratch row legacy
+    scratch="$(mktemp -d)"
+    for row in "$ROW1" "$ROW2" "$ROW3" "$ROW4" "$ROW5" "$ROW6"; do
+        _write_profile "$scratch" "$row"
+        legacy="$(jq -c '{languages: [], services: [], ai_profile, codex_enabled}' <<< "$row")"
+        _populate "$scratch" "$legacy"
+        assert_success
+        _assert_json_equal "$row" "$output"
+    done
+    rm -rf "$scratch"
+}
+
+@test "read-back: pre-#335 manifest and profile keep the legacy mapping" {
+    local scratch
+    scratch="$(mktemp -d)"
+    _write_profile "$scratch" "$ROW2" strip
+    _populate "$scratch" '{"ai_profile":"claude-main","codex_enabled":true}'
+    _assert_json_equal "$ROW2" "$output"
+    _populate "$scratch" '{"ai_profile":"claude-main","codex_enabled":false}'
+    _assert_json_equal "$ROW1" "$output"
+    _write_profile "$scratch" "$ROW6" strip
+    _populate "$scratch" '{"ai_profile":"dual","codex_enabled":true}'
+    _assert_json_equal "$ROW6" "$output"
+    # manifest without agent keys at all: profile ai_profile, then .codex evidence
+    _populate "$scratch" '{"languages":[]}'
+    _assert_json_equal "$ROW6" "$output"
+    rm -rf "$scratch"
+}
+
+@test "read-back: a profile with dual and row-2 ids warns and yields dual" {
+    local scratch
+    scratch="$(mktemp -d)"
+    mkdir -p "$scratch/.tarnished"
+    jq -n '{ai_profile:"dual", primary_agent:"Claude Code + Codex CLI",
+        review_agent:"Cross-agent review", primary_agent_id:"claude",
+        review_agent_id:"codex", installed_agents:["claude","codex"]}' \
+        > "$scratch/.tarnished/agent-profile.json"
+    run bash -c 'source "$1/setup.sh"; agent_selection_for_target "$2" "{\"ai_profile\":\"dual\",\"codex_enabled\":true}" 2>&1 >/dev/null' _ "$SCRIPT_DIR" "$scratch"
+    assert_output --partial "agent profile identifier keys invalid or inconsistent with ai_profile; using legacy profile fields"
+    _populate "$scratch" '{"ai_profile":"dual","codex_enabled":true}'
+    assert_success
+    _assert_json_equal "$ROW6" "$(tail -n 1 <<< "$output")"
+    # codex-main with primary claude: the legacy field wins (row 4)
+    jq '.ai_profile = "codex-main" | .review_agent_id = "none"' \
+        "$scratch/.tarnished/agent-profile.json" > "$scratch/p" && mv "$scratch/p" "$scratch/.tarnished/agent-profile.json"
+    _populate "$scratch" '{"ai_profile":"codex-main","codex_enabled":true}'
+    _assert_json_equal "$ROW4" "$(tail -n 1 <<< "$output")"
+    rm -rf "$scratch"
+}

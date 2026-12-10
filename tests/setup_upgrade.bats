@@ -353,6 +353,9 @@ seed_tarnished_scaffold() {
         -e "s|{{AI_PROFILE}}|claude-main|g" \
         -e "s|{{AI_PRIMARY_AGENT}}|Claude Code|g" \
         -e "s|{{AI_REVIEW_AGENT}}|Codex CLI|g" \
+        -e "s|{{AI_PRIMARY_AGENT_ID}}|claude|g" \
+        -e "s|{{AI_REVIEW_AGENT_ID}}|codex|g" \
+        -e 's|{{AI_INSTALLED_AGENTS}}|claude", "codex|g' \
         "${SCRIPT_DIR}/templates/agent-workflows/.tarnished/agent-profile.json" \
         > .tarnished/agent-profile.json
     for f in README design implement issue pr review; do

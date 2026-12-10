@@ -127,6 +127,15 @@ AI_PROFILE="claude-main"
 AI_PROFILE_SET=false
 AI_PRIMARY_AGENT="Claude Code"
 AI_REVIEW_AGENT="Manual review"
+# Agent selection (#335). Raw CLI inputs (empty = unspecified) ...
+AI_PRIMARY_REQUESTED=""
+AI_REVIEW_REQUESTED=""
+declare -a AI_INSTALL_REQUESTED=()
+# ... and the resolved selection, written only by apply_agent_selection
+# together with the legacy projections above.
+AI_PRIMARY_ID="claude"
+AI_REVIEW_ID="none"
+declare -a AI_INSTALLED_AGENTS=("claude")
 # Set by run_upgrade; read by stage_render_placeholders. The scaffold-path
 # TARGET_DIR is never assigned in upgrade mode.
 UPGRADE_TARGET_DIR=""
@@ -1283,62 +1292,71 @@ validate_language() {
 # AI Profile Functions
 # =============================================================================
 
-# Map an AI profile to the human-facing agent display names, setting
-# AI_PRIMARY_AGENT and AI_REVIEW_AGENT. Extracted from configure_ai_profile
-# so the scaffold path and the --upgrade staging render share exactly one
-# mapping; --upgrade never runs the interactive profile prompt and so has
-# no scaffold-time globals to read.
+# Apply a selection JSON (scripts/lib/agents.sh) to every resolved global:
+# the identifier globals and their legacy projections (AI_PROFILE,
+# CODEX_ENABLED and the display strings). This is the only writer of those
+# globals, so the summary, banner, plugin loading, placeholder rendering and
+# manifest inference all see one consistent selection.
 #
-# These are display strings, not dispatchable agent identifiers. Consumers
-# that need a machine-readable binding read
-# .tarnished/agent-profile.json :: roles instead.
-#
-# Usage: derive_agent_names <ai_profile> [codex_enabled]
-derive_agent_names() {
-    local ai_profile="$1"
-    local codex_enabled="${2:-false}"
-
-    case "$ai_profile" in
-        codex-main)
-            AI_PRIMARY_AGENT="Codex CLI"
-            AI_REVIEW_AGENT="Claude Code"
-            ;;
-        dual)
-            AI_PRIMARY_AGENT="Claude Code + Codex CLI"
-            AI_REVIEW_AGENT="Cross-agent review"
-            ;;
-        *)
-            # claude-main, and anything unrecognized (validate_args rejects
-            # unknown --ai-profile values, so this is the default path).
-            AI_PRIMARY_AGENT="Claude Code"
-            if [[ "$codex_enabled" == true ]]; then
-                AI_REVIEW_AGENT="Codex CLI"
-            else
-                AI_REVIEW_AGENT="Manual review"
-            fi
-            ;;
-    esac
+# Usage: apply_agent_selection <selection_json>
+apply_agent_selection() {
+    local selection="$1" fields
+    fields=$(jq -r '[.primary, .review, .ai_profile, (.codex_enabled | tostring),
+        .primary_display, .review_display, (.installed | join(" "))] | @tsv' \
+        <<< "$selection") || return 1
+    local installed
+    IFS=$'\t' read -r AI_PRIMARY_ID AI_REVIEW_ID AI_PROFILE CODEX_ENABLED \
+        AI_PRIMARY_AGENT AI_REVIEW_AGENT installed <<< "$fields"
+    read -r -a AI_INSTALLED_AGENTS <<< "$installed"
 }
 
+# Re-derive the selection of an existing project (design #335 §Data Flow 3).
+# Sources, first valid wins, each evaluated as one object (identifier keys
+# together with that object's ai_profile):
+#   1. <options_json> (manifest scaffold_options) when it has identifier keys
+#   2. <target_dir>/.tarnished/agent-profile.json when it has rendered ids
+#   3. the legacy keys: ai_profile from the options, else the profile, else
+#      claude-main; codex_enabled from the options, else .codex/config.toml
+# Prints the selection JSON. Warnings go to stderr (callers capture stdout).
+#
+# Usage: agent_selection_for_target <target_dir> [<options_json>]
+agent_selection_for_target() {
+    local target_dir="$1" options_json="${2:-}"
+    [[ -n "$options_json" ]] || options_json='{}'
+    local profile_file="${target_dir}/.tarnished/agent-profile.json"
+    local profile='{}'
+    if [[ -f "$profile_file" ]] && jq -e 'type == "object"' "$profile_file" >/dev/null 2>&1; then
+        profile=$(jq -c . "$profile_file")
+    fi
+    local codex_evidence=false
+    [[ -f "${target_dir}/.codex/config.toml" ]] && codex_evidence=true
+
+    local selection
+    if [[ "$(agent_options_id_shape "$options_json")" != absent ]]; then
+        if selection=$(agent_selection_from_options "$options_json" "$codex_evidence" 2>/dev/null); then
+            printf '%s\n' "$selection"
+            return 0
+        fi
+        print_warning "manifest agent identifier keys invalid or inconsistent with ai_profile; using legacy fields" >&2
+    elif [[ "$(agent_options_id_shape "$profile")" != absent ]]; then
+        if selection=$(agent_selection_from_options "$profile" "$codex_evidence" 2>/dev/null); then
+            printf '%s\n' "$selection"
+            return 0
+        fi
+        print_warning "agent profile identifier keys invalid or inconsistent with ai_profile; using legacy profile fields" >&2
+    fi
+
+    local ai_profile codex_enabled
+    ai_profile=$(jq -rn --argjson o "$options_json" --argjson p "$profile" '
+        [$o.ai_profile, $p.ai_profile] | map(strings) | first // "claude-main"')
+    codex_enabled=$(jq -rn --argjson o "$options_json" --arg e "$codex_evidence" '
+        if ($o.codex_enabled | type) == "boolean" then $o.codex_enabled else $e end')
+    agent_selection_from_legacy "$ai_profile" "$codex_enabled"
+}
+
+# Transitional: map the legacy globals through the frozen legacy mapping.
 configure_ai_profile() {
-    case "$AI_PROFILE" in
-        codex-main | dual)
-            CODEX_ENABLED=true
-            ;;
-    esac
-    derive_agent_names "$AI_PROFILE" "$CODEX_ENABLED"
-}
-
-# Side-effect-free variant of derive_agent_names: emits
-# "<primary>\t<review>" on stdout instead of assigning globals, so callers
-# that only need the values cannot disturb the configured profile.
-#
-# Usage: derive_agent_names_pair <ai_profile> [codex_enabled]
-derive_agent_names_pair() {
-    (
-        derive_agent_names "$1" "${2:-false}"
-        printf '%s\t%s' "$AI_PRIMARY_AGENT" "$AI_REVIEW_AGENT"
-    )
+    apply_agent_selection "$(agent_selection_from_legacy "$AI_PROFILE" "$CODEX_ENABLED")"
 }
 
 prompt_ai_profile_selection() {
@@ -1719,7 +1737,30 @@ infer_scaffold_options() {
         ai_profile=$(jq -r '.ai_profile // "claude-main"' "$target_dir/.tarnished/agent-profile.json" 2>/dev/null || echo "claude-main")
     fi
 
+    # Agent identifier keys (#335) are a root concern: module-scope options
+    # (single_lang set) omit them. They come from the profile when its keys
+    # are valid and consistent, otherwise from the legacy mapping of the
+    # emitted ai_profile, so the emitted keys never contradict each other.
+    local agent_keys_json='{}'
+    if [[ -z "$single_lang" ]]; then
+        local profile_json='{}' selection=""
+        if [[ -f "$target_dir/.tarnished/agent-profile.json" ]] &&
+            jq -e 'type == "object"' "$target_dir/.tarnished/agent-profile.json" >/dev/null 2>&1; then
+            profile_json=$(jq -c . "$target_dir/.tarnished/agent-profile.json")
+        fi
+        if ! selection=$(agent_selection_from_options "$profile_json" "$codex" 2>/dev/null) ||
+            [[ "$(jq -r .ai_profile <<< "$selection")" != "$ai_profile" ]]; then
+            if [[ "$(agent_options_id_shape "$profile_json")" != absent ]]; then
+                print_warning "agent profile identifier keys invalid or inconsistent with ai_profile; using legacy profile fields" >&2
+            fi
+            selection=$(agent_selection_from_legacy "$ai_profile" "$codex")
+        fi
+        agent_keys_json=$(jq -c '{primary_agent_id: .primary, review_agent_id: .review,
+            installed_agents: .installed}' <<< "$selection")
+    fi
+
     jq -n \
+        --argjson agent_keys "$agent_keys_json" \
         --argjson languages "$languages_json" \
         --argjson services "$services_json" \
         --arg ai_profile "$ai_profile" \
@@ -1737,7 +1778,7 @@ infer_scaffold_options() {
             codex_enabled: $codex,
             zed_enabled: $zed,
             monorepo: $monorepo
-        }'
+        } + $agent_keys'
 }
 
 # Explicit initial-scaffold selections cannot be used to re-scaffold a project.
@@ -2105,9 +2146,9 @@ cleanup_upstream_dir() {
 # lifecycle contract files — so the regression only fires when one of
 # those changes upstream.
 #
-# The AI profile comes from the manifest: apply_decisions_for_scope loads
-# .scaffold_options.{ai_profile,codex_enabled} and calls
-# configure_ai_profile before staging, and the manifest is the declared
+# The agent selection comes from the manifest: populate_setup_state_from_manifest
+# re-derives it (identifier keys, else the target profile, else the legacy
+# keys) before staging, and the manifest is the declared
 # source of truth for what was originally selected. Target files are only a
 # compatibility fallback for manifests written before those keys existed —
 # inferring the profile from whether .codex/config.toml happens to exist
@@ -2132,27 +2173,24 @@ stage_render_placeholders() {
     local ai_profile="$AI_PROFILE"
     local primary_agent="$AI_PRIMARY_AGENT"
     local review_agent="$AI_REVIEW_AGENT"
+    local primary_id="$AI_PRIMARY_ID"
+    local review_id="$AI_REVIEW_ID"
+    local installed="${AI_INSTALLED_AGENTS[*]}"
 
     case "$ai_profile" in
         claude-main | codex-main | dual) ;;
         *)
-            # Manifest predates the ai_profile key, or carries a value this
-            # version does not know. Fall back to the target's own profile.
-            ai_profile=""
-            local profile_file="${target_dir}/.tarnished/agent-profile.json"
-            if [[ -f "$profile_file" ]]; then
-                ai_profile=$(jq -r '.ai_profile // empty' "$profile_file" 2>/dev/null || echo "")
-            fi
-            case "$ai_profile" in
-                claude-main | codex-main | dual) ;;
-                *) ai_profile="claude-main" ;;
-            esac
-            local codex_enabled=false
-            [[ -f "${target_dir}/.codex/config.toml" ]] && codex_enabled=true
-            local names
-            names="$(derive_agent_names_pair "$ai_profile" "$codex_enabled")"
-            primary_agent="${names%%$'\t'*}"
-            review_agent="${names##*$'\t'}"
+            # No resolved selection reached this worker. Fall back to the
+            # target's own profile through the same read-back as
+            # populate_setup_state_from_manifest, as one selection.
+            local selection
+            selection=$(agent_selection_for_target "$target_dir" '{}') || return 0
+            ai_profile=$(jq -r .ai_profile <<< "$selection")
+            primary_agent=$(jq -r .primary_display <<< "$selection")
+            review_agent=$(jq -r .review_display <<< "$selection")
+            primary_id=$(jq -r .primary <<< "$selection")
+            review_id=$(jq -r .review <<< "$selection")
+            installed=$(jq -r '.installed | join(" ")' <<< "$selection")
             ;;
     esac
 
@@ -2176,7 +2214,7 @@ stage_render_placeholders() {
     fi
 
     replace_placeholders "$staging_dir" "$project_name" "$ai_profile" \
-        "$primary_agent" "$review_agent"
+        "$primary_agent" "$review_agent" "$primary_id" "$review_id" "$installed"
 }
 
 # A placeholder value is safe when it is a plain identifier: it ends up
@@ -2202,6 +2240,7 @@ stage_distribution() {
     state="$scratch/options.sh"
     if ! declare -p SELECTED_LANGUAGES SELECTED_SERVICES MONOREPO_MODE IS_ADD_MODULE_MODE MODULES \
         ADD_MODULE_NAME ADD_MODULE_LANG CODEX_ENABLED AI_PROFILE AI_PRIMARY_AGENT AI_REVIEW_AGENT \
+        AI_PRIMARY_ID AI_REVIEW_ID AI_INSTALLED_AGENTS \
         GITHUB_ACTIONS_ENABLED AUTO_TAG_ENABLED POSTGRESQL_ENABLED MYSQL_ENABLED REDIS_ENABLED \
         CELERY_ENABLED UPGRADE_TARGET_DIR UPGRADE_MODE PROJECT_NAME > "$state"; then
         rm -rf "$scratch"
@@ -2704,6 +2743,12 @@ populate_setup_state_from_manifest() {
     AI_PROFILE_SET=false
     AI_PRIMARY_AGENT="Claude Code"
     AI_REVIEW_AGENT="Manual review"
+    AI_PRIMARY_REQUESTED=""
+    AI_REVIEW_REQUESTED=""
+    AI_INSTALL_REQUESTED=()
+    AI_PRIMARY_ID="claude"
+    AI_REVIEW_ID="none"
+    AI_INSTALLED_AGENTS=("claude")
     LOADED_PLUGINS=()
     PLUGIN_NAMES=()
 
@@ -2728,11 +2773,17 @@ populate_setup_state_from_manifest() {
 
     GITHUB_ACTIONS_ENABLED=$(echo "$manifest_json" | jq -r '.scaffold_options.github_actions_enabled // false')
     AUTO_TAG_ENABLED=$(echo "$manifest_json" | jq -r '.scaffold_options.auto_tag_enabled // false')
-    AI_PROFILE=$(echo "$manifest_json" | jq -r '.scaffold_options.ai_profile // "claude-main"')
-    CODEX_ENABLED=$(echo "$manifest_json" | jq -r '.scaffold_options.codex_enabled // false')
     ZED_ENABLED=$(echo "$manifest_json" | jq -r '.scaffold_options.zed_enabled // false')
     MONOREPO_MODE=$(echo "$manifest_json" | jq -r '.scaffold_options.monorepo // false')
-    configure_ai_profile
+
+    # Agent selection (#335 §Data Flow 3): manifest identifier keys, then the
+    # target profile's, then the legacy keys. Dual survives because each
+    # source is read together with its own ai_profile.
+    local agent_options agent_selection
+    agent_options=$(echo "$manifest_json" | jq -c '.scaffold_options // {}')
+    agent_selection=$(agent_selection_for_target "${UPGRADE_TARGET_DIR:-$PWD}" "$agent_options") ||
+        return 1
+    apply_agent_selection "$agent_selection"
 
     # In monorepo per-module scopes we want the language plugins to take
     # the _module path, not _shared. Easiest way: pretend we're in
@@ -2989,7 +3040,8 @@ main() {
     fi
 
     # Replace placeholders
-    replace_placeholders "$TARGET_DIR" "$PROJECT_NAME" "$AI_PROFILE" "$AI_PRIMARY_AGENT" "$AI_REVIEW_AGENT"
+    replace_placeholders "$TARGET_DIR" "$PROJECT_NAME" "$AI_PROFILE" "$AI_PRIMARY_AGENT" \
+        "$AI_REVIEW_AGENT" "$AI_PRIMARY_ID" "$AI_REVIEW_ID" "${AI_INSTALLED_AGENTS[*]}"
 
     # Update .gitignore
     update_gitignore "$TARGET_DIR"

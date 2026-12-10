@@ -349,6 +349,27 @@ agent_selection_from_legacy() {
     esac
 }
 
+# Classify the identifier keys of a profile / scaffold_options object:
+#   absent   no identifier key, or any of them still an unrendered {{...}}
+#   present  all three keys present and rendered (validity not yet checked)
+#   invalid  not an object, or only some of the three keys present
+# Usage: agent_options_id_shape <json_object>
+agent_options_id_shape() {
+    local shape
+    shape=$(printf '%s' "${1:-}" | jq -r '
+        if type != "object" then "invalid"
+        else
+            [has("primary_agent_id"), has("review_agent_id"), has("installed_agents")] as $has |
+            def unrendered: type == "string" and contains("{{");
+            if ($has | any | not) then "absent"
+            elif ([.primary_agent_id, .review_agent_id, (.installed_agents | arrays | .[]),
+                   (.installed_agents | strings)] | any(unrendered)) then "absent"
+            elif ($has | all) then "present"
+            else "invalid" end
+        end' 2>/dev/null) || shape="invalid"
+    printf '%s\n' "${shape:-invalid}"
+}
+
 # Read a selection from a profile object or a manifest scaffold_options
 # object.
 #
@@ -367,17 +388,7 @@ agent_selection_from_legacy() {
 agent_selection_from_options() {
     local json="${1:-}" codex_evidence="${2:-false}"
     local shape
-    shape=$(printf '%s' "$json" | jq -r '
-        if type != "object" then "invalid"
-        else
-            [has("primary_agent_id"), has("review_agent_id"), has("installed_agents")] as $has |
-            def unrendered: type == "string" and contains("{{");
-            if ($has | any | not) then "absent"
-            elif ([.primary_agent_id, .review_agent_id, (.installed_agents | arrays | .[]),
-                   (.installed_agents | strings)] | any(unrendered)) then "absent"
-            elif ($has | all) then "present"
-            else "invalid" end
-        end' 2>/dev/null) || shape="invalid"
+    shape="$(agent_options_id_shape "$json")"
 
     case "$shape" in
         absent)

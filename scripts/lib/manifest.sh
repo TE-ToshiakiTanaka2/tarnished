@@ -60,9 +60,19 @@ manifest_exists() {
 
 # Validate every option that selects a plugin before it can become a source path.
 # Historical manifests may omit keys, but present values must have known types.
+# Agent identifier keys (#335) are optional; when any is present, all three
+# must be, valid against the agent definition and consistent with ai_profile
+# (agent_selection_from_options holds that single rule). codex_enabled is
+# deliberately not tied to installed_agents: it is inferred from
+# .codex/config.toml presence and may legitimately disagree.
 manifest_options_valid() {
-    printf '%s' "$1" | jq -e '
+    local legacy_json
+    legacy_json=$(printf '%s\n' "${AI_PROFILE_LEGACY_VALUES[@]}" | jq -R . | jq -sc .) || return 1
+    printf '%s' "$1" | jq -e \
+        --argjson ids "$(agent_ids_json)" \
+        --argjson legacy "$legacy_json" '
         type == "object" and
+        (. as $options |
         ((has("languages") | not) or
             (.languages | type == "array" and all(.[];
                 . == "rust" or . == "python" or . == "node" or
@@ -70,13 +80,26 @@ manifest_options_valid() {
         ((has("services") | not) or
             (.services | type == "array" and all(.[];
                 . == "celery" or . == "mysql" or . == "postgresql" or . == "redis"))) and
-        ((has("ai_profile") | not) or
-            (.ai_profile == "claude-main" or .ai_profile == "codex-main" or
-                .ai_profile == "dual")) and
-        (. as $options | ["github_actions_enabled", "auto_tag_enabled",
+        ((has("ai_profile") | not) or (.ai_profile | IN($legacy[]))) and
+        ((has("primary_agent_id") | not) or (.primary_agent_id | IN($ids[]))) and
+        ((has("review_agent_id") | not) or (.review_agent_id | IN($ids[], "none"))) and
+        ((has("installed_agents") | not) or
+            (.installed_agents | type == "array" and all(.[]; IN($ids[])) and
+                (unique | length) == length)) and
+        (((has("primary_agent_id") and has("review_agent_id")) | not) or
+            (.primary_agent_id != .review_agent_id)) and
+        (((has("primary_agent_id") and has("installed_agents")) | not) or
+            (.primary_agent_id | IN($options.installed_agents[]))) and
+        (["github_actions_enabled", "auto_tag_enabled",
             "codex_enabled", "zed_enabled", "monorepo"] | all(.[]; . as $key |
-                ($options | has($key) | not) or ($options[$key] | type == "boolean")))
-    ' >/dev/null 2>&1
+                ($options | has($key) | not) or ($options[$key] | type == "boolean"))))
+    ' >/dev/null 2>&1 || return 1
+    if printf '%s' "$1" | jq -e \
+        'has("primary_agent_id") or has("review_agent_id") or has("installed_agents")' \
+        >/dev/null 2>&1; then
+        agent_selection_from_options "$1" >/dev/null 2>&1 || return 1
+    fi
+    return 0
 }
 
 # Read and validate the manifest at <scope_root>. Streams the parsed JSON to
