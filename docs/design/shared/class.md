@@ -182,7 +182,7 @@ classDiagram
     RefreshConfig --> InstalledAsset : constrains active mappings
 ```
 
-## Generated install contract (#325, #331)
+## Generated install contract (#325, #331, #335)
 
 Shell-side structure of the three install layers. "Classes" are files; methods
 are their entry functions. Arrows read "uses" unless labelled. File mapping:
@@ -209,6 +209,41 @@ classDiagram
         +post_sh_add_block(post_sh, marker, before_markers) int
         +merge_devcontainer_json(base, overlay, out) int
         +merge_claude_settings(base, overlay, out) int
+        +install_shared_agent_assets(target, agent_id, templates_root) int
+        +ensure_shared_agent_gitignore(target, agent_id) int
+        +replace_placeholders(target, name, profile, primary, review, primary_id, review_id, installed) int
+    }
+    class AgentsSh {
+        <<library>>
+        +AGENT_DEFINITIONS: id|display|command|install|reads_shared|destinations
+        +SHARED_AGENT_DESTINATIONS
+        +AI_PROFILE_LEGACY_VALUES
+        +agent_ids()
+        +agent_optional_ids()
+        +agent_is_known(id) int
+        +agent_field(id, field)
+        +agent_selection_resolve(primary, reviewer, ai_profile, installs) json
+        +agent_selection_from_legacy(ai_profile, codex_enabled) json
+        +agent_selection_from_options(json, codex_evidence) json
+    }
+    class AgentSelection {
+        <<value>>
+        +primary
+        +review
+        +installed[]
+        +ai_profile
+        +codex_enabled
+        +primary_display
+        +review_display
+        +dual
+    }
+    class RefreshAssetsSh {
+        <<helper>>
+        +agent definition block (byte-identical copy)
+        +agent_enabled(id)
+        +legacy_codex_evidence()
+        +shared_assets_enabled()
+        +row_gated_off(row)
     }
     class CorePlugin {
         <<plugin>>
@@ -255,6 +290,7 @@ classDiagram
     }
     class CodexPlugin {
         <<plugin>>
+        +plugin_copy(target)
         +plugin_post_copy(target)
     }
     class DockerfileDev {
@@ -307,7 +343,10 @@ classDiagram
     LanguagePlugin --> CommonSh
     ServicePlugin --> CommonSh
     ClaudePlugin --> CommonSh
-    CodexPlugin --> CommonSh
+    CodexPlugin --> CommonSh : shared .agents assets + gitignore
+    CommonSh --> AgentsSh : sources
+    AgentsSh --> AgentSelection : produces
+    RefreshAssetsSh ..> AgentsSh : parity-tested copy of definition block
     CorePlugin --> MiseConfig : seeds node
     LanguagePlugin --> MiseConfig : mise_toml_ensure
     LatexPlugin --> DockerfileDev : TeX Live block
@@ -342,6 +381,7 @@ classDiagram
 - `BumpType::Rc` is the default when no branch prefix matches.
 - `IssueCommands::link_issue_to_project` accepts a `ProjectConfig` so it can be reused for both default and label-routed links (#230 refactor).
 - `MiseConfig` (`<project>/mise.toml`, #325) has the same ownership shape as `ZedProjectSettings`: seeded at scaffold time (core template + `mise_toml_ensure` entries) and then developer-owned, with no edge to `ManifestV2`, `RefreshConfig` or `RefreshState`. The helper scripts that consume it (`setup_mise.sh` etc.) *are* manifest-eligible; the file they read is not.
+- `AgentsSh` (`scripts/lib/agents.sh`, #335) is a leaf: it depends only on the `print_*` helpers and `jq`. `RefreshAssetsSh` is standalone (no sourcing), so its dependency on the definition is a byte-identical copy of the marked block, checked by `tests/agent_definition.bats` — drawn dashed. An optional agent's plugin (`templates/<id>/plugin.sh`, e.g. `CodexPlugin`) reaches shared `.agents` assets only through `CommonSh`; ownership is by capability (`reads_shared`), not by flavor.
 - In the install-contract diagram, `npm_global_cli.sh` is a library sourced by two entry helpers, not a `post.sh` entry itself; `post.sh` order (mise → Claude Code → Codex → plugins) is enforced by `post_sh_add_block`, not by plugin load order.
 - `GodotPlugin` (#331) is the only language plugin with `plugin_interactive_setup` and one of two (with `LatexPlugin`) with `plugin_dockerfile`. `GodotGuiOverlay` is developer-owned and has no edge to `ManifestV2` or the refresh types. Its only consumer is Docker Compose, through the `dockerComposeFile` entry in `DevcontainerJson`. The plugin never merges it into `docker-compose.yml`.
 - `ZedProjectSettings` (`<project>/.zed/settings.json`, #323) is drawn as a direct child of `DownstreamProject` with no edge to `ManifestV2`, `RefreshConfig` or `RefreshState`: it is written once at scaffold time by `apply_zed_assets` and then wholly developer-owned — not an AI asset (no `refresh.json` mapping) and outside `_manifest_path_eligible`, so no maintenance path reads, rewrites or prunes it. The absence of those edges is the ownership statement.

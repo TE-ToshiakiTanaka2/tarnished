@@ -323,7 +323,7 @@ sequenceDiagram
     Migration-->>Design: shared/ seeded, resume normal flow
 ```
 
-## Codex CLI: install in devcontainer + `/review` execution (#261)
+## Codex CLI install in devcontainer + `/review` reviewer resolution (#261, #335)
 
 Two phases: (a) `setup_codex` runs during devcontainer post-create to make `codex` available on `$PATH`; (b) every subsequent `/review` invocation streams a prompt to `codex exec` and captures the result. Phase (a) is system-wide for any project that ships `setup_codex.sh` (workspace + downstream Codex-flavor projects); since #325 it delegates to the shared `npm_global_cli.sh::install_npm_global_cli` (detailed in "Container build and post-create" above) and runs after `setup_claude`, before `setup_plugins`. The sudo decision tree of `docs/design/#261/flowchart.md` no longer applies: the helper never uses sudo.
 
@@ -359,23 +359,63 @@ sequenceDiagram
 
     actor Dev
     participant Claude as Claude Code (/review skill)
+    participant Profile as .tarnished/agent-profile.json
     participant ConfTOML as .codex/config.toml
     participant Agents as AGENTS.md
 
-    Dev->>Claude: /review
-    Claude->>Claude: prerequisites: command -v codex
-    alt codex missing
-        Claude-->>Dev: refuse with install instructions
-    else codex present
-        Claude->>Claude: collect git diff + design.md + prompt
-        Claude->>Codex: codex exec - --sandbox read-only<br/>(or codex review --base develop)
-        Codex->>ConfTOML: read model / approval / sandbox
+    Dev->>Claude: /review [--codex|--claude|--builtin]
+    alt reviewer flag given
+        Claude->>Claude: select the reviewer-table row declaring the flag
+    else no flag
+        Claude->>Profile: roles.external-reviewer.agent → review_agent_id → legacy review_agent display
+        Claude->>Claude: primary by the role rule (dual: active session's agent, else primary_agent_id, else legacy display)
+        Claude->>Claude: configured id has a row, differs from primary, available? else first available external row not the active session (table order) else native code-reviewer (fallback)
+    end
+    alt selected external row unavailable (flag given)
+        Claude-->>Dev: stop with the row's unavailable hint (Codex: npm install -g @openai/codex / codex login)
+    else Codex row selected
+        Claude->>ConfTOML: row's model/effort source (default when unset)
+        Claude->>Claude: collect git diff + design.md + issue Requirements + prompt
+        Claude->>Codex: codex exec - -C ISSUE_WORKTREE --sandbox read-only -c model -c model_reasoning_effort<br/>(or --builtin: codex review --base BASE_COMMIT)
         Codex->>Agents: read review-agent role
-        Codex-->>Claude: structured review (Critical/Warnings/Suggestions/Positive)
-        Claude->>Claude: save to docs/review/#{issue}/review.md
+        Codex-->>Claude: structured review (Critical/Major/Minor/Suggestion)
+        Claude->>Claude: save to docs/review/#{issue}/review.md with the row's artifact label
         Claude->>Claude: apply fixes, commit
         Claude-->>Dev: review summary + applied fixes
+    else native row selected
+        Claude->>Claude: code-reviewer subagent (session model/effort), label marks fallback when reached by rung 4
     end
+```
+
+Since #335 the reviewer is resolved from the reviewer table in `.claude/skills/review/SKILL.md` (one row per reviewer: flags, availability, invocation, model/effort source, label) by identifier, rather than by a Codex-specific rung; the Codex invocation and label are unchanged. A later reviewer (#336's `agy`) adds a row, not a branch in this sequence. A non-Claude session follows the same ladder from `.agents/skills/review`. It skips its own CLI at the "first available external row" step and has no native Claude row, so it ends at a fresh-context read-only subagent or labelled self-review. With a dual profile (`review_agent_id: none`), a Claude session therefore reaches Codex and a Codex session reaches the fresh-context fallback, as before #335.
+
+## Agent selection at scaffold time (#335)
+
+```mermaid
+sequenceDiagram
+    actor User
+    participant Setup as setup.sh
+    participant Agents as scripts/lib/agents.sh
+    participant Common as scripts/lib/common.sh
+    participant Plugin as templates/<optional id>/plugin.sh
+    participant Profile as .tarnished/agent-profile.json
+    participant Manifest as .tarnished-manifest.json
+
+    User->>Setup: --primary / --reviewer / --<id> / --ai-profile (or TTY prompts)
+    Setup->>Agents: agent_selection_resolve(...)
+    alt invalid id, primary = reviewer, legacy contradiction
+        Agents-->>Setup: print_error, 1
+        Setup-->>User: exit 1
+    else valid
+        Agents-->>Setup: selection JSON
+        Setup->>Setup: apply_agent_selection (ids + legacy projections)
+    end
+    Setup->>Setup: load plugins: core, agent-workflows, languages, services, claude, then each installed optional agent (definition order)
+    Plugin->>Common: install_shared_agent_assets(target, id, templates root) (no-op unless reads_shared, once per run)
+    Plugin->>Common: ensure_shared_agent_gitignore(target, id) [marker unchanged]
+    Setup->>Common: replace_placeholders(..., primary id, review id, installed)
+    Common->>Profile: legacy keys + primary_agent_id / review_agent_id / installed_agents
+    Setup->>Manifest: scaffold_options = legacy keys + identifier keys (root scope)
 ```
 
 ## `update_gitignore` — block-level idempotent appends (#259)
@@ -424,6 +464,12 @@ sequenceDiagram
         Codex->>File: grep -q "^# Codex CLI (track shared config only)$"
         alt marker absent
             Codex->>File: append blank + marker + .codex/* + !.codex/config.toml
+        end
+        Note over Codex,File: Block 5 — shared .agents skills (#335: via common.sh)
+        Codex->>Common: ensure_shared_agent_gitignore(target_dir, codex)
+        Common->>File: grep -q "^# Codex Agent Skills (track shared workflow skills)$"
+        alt marker absent and agent reads shared assets
+            Common->>File: append blank + marker + .agents/* + !.agents/skills/ + !.agents/skills/**
         end
         Codex-->>Setup: ok
     end
