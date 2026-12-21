@@ -57,3 +57,38 @@ _tracked_matches() {
         esac
     done < <(_tracked_matches 'gpt-[0-9]')
 }
+
+@test "the shipped review-agy.json passes the runner's validation and consistency rule" {
+    # Validated by the runner itself against a mock agy, so the rules are not
+    # restated here. The mock reports --model as init.model.
+    local scratch wt
+    scratch="$(mktemp -d)"
+    wt="$scratch/wt"
+    mkdir -p "$scratch/bin" "$scratch/home" "$wt/.tarnished"
+    cat > "$scratch/bin/agy" <<'MOCK'
+#!/bin/bash
+if [[ "${1:-}" == models ]]; then echo model-a; exit 0; fi
+prev="" model=""
+for a in "$@"; do [[ "$prev" == --model ]] && model="$a"; prev="$a"; done
+cat > /dev/null
+jq -nc --arg m "$model" '{event: "init", init: {permission_mode: "request-review", model: $m}}'
+jq -nc '{event: "result", result: {conversation_id: "c", status: "SUCCESS",
+    response: "**Overall**: COMMENT"}}'
+MOCK
+    chmod +x "$scratch/bin/agy"
+    git init -q "$wt"
+    cp "$SCRIPT_DIR/templates/agy/.tarnished/review-agy.json" "$wt/.tarnished/review-agy.json"
+    git -C "$wt" add -A
+    git -C "$wt" -c user.email=t@example.com -c user.name=t commit -q -m init
+    echo "Review." > "$scratch/prompt.txt"
+    HOME="$scratch/home" TMPDIR="$scratch" PATH="$scratch/bin:$PATH" run bash \
+        "$SCRIPT_DIR/templates/claude/.claude/scripts/review-agy.sh" --worktree "$wt" \
+        --prompt-file "$scratch/prompt.txt" --meta-file "$scratch/meta.json"
+    local meta=""
+    [[ ! -f "$scratch/meta.json" ]] || meta="$(jq -c '{model, effort, config, model_confirmed, status}' \
+        "$scratch/meta.json")"
+    rm -rf "$scratch"
+    assert_success
+    assert_equal "$meta" \
+        '{"model":"gemini-4-neon-high","effort":"high","config":"valid","model_confirmed":true,"status":"SUCCESS"}'
+}
