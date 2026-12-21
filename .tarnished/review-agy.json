@@ -1,0 +1,5 @@
+{
+  "$comment": "Antigravity CLI external-review model and reasoning effort. Read by .claude/scripts/review-agy.sh from the reviewed worktree and passed as agy --model/--effort for review runs only. model: an id listed by `agy models`; effort: none, low, medium, high, xhigh or max. Set a value to null to use agy's own setting. See docs/setup.md (Antigravity CLI).",
+  "model": "gemini-4-neon-high",
+  "effort": "high"
+}
