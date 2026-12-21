@@ -250,9 +250,12 @@ and nothing is written under `~/.gemini`.
 
 **Verification status.** `agy` is closed-source and self-updating. Its flags
 were checked against `agy --help` of version 1.5.27, but no signed-in run was
-possible while this flavor was implemented. None of the manual checklist items
-below has been run, so each is **unverified**, and the Antigravity CLI reviewer
-path is **not yet verified end to end against a signed-in CLI**. If a
+possible while this flavor was implemented. #339 ran the reviewer against a
+signed-in CLI (`agy` 1.6.1, account sign-in): the probe and one-line
+stream-json reviews with and without `.tarnished/review-agy.json` succeeded,
+and an invalid or unknown model failed with exit 4 (the evidence is in the
+#339 pull request). Only the items marked below were exercised; every other
+item is still **unverified**. If a
 documented behaviour does not hold, the reviewer reports a failed run rather
 than a review. The runner detects any change inside the reviewed worktree and
 its git directories; effects outside them (other paths, network) are
@@ -262,8 +265,8 @@ prevented only by `agy`'s own permission rules, which are unverified
 | Item | Check | Status |
 | --- | --- | --- |
 | M1 | Sign-in inside a container (URL + pasted code); sign-in required again after a rebuild | unverified |
-| M2 | `agy models` output and exit code signed in and signed out (the probe) | unverified |
-| M3 | A one-line stream-json prompt yields exactly one `SUCCESS` `result` event and exits 0 | unverified |
+| M2 | `agy models` output and exit code signed in and signed out (the probe) | signed in: verified (#339); signed out: unverified |
+| M3 | A one-line stream-json prompt yields exactly one `SUCCESS` `result` event and exits 0 | verified (#339) |
 | M4 | A prompt of at least 300 KB over stream-json | unverified |
 | M5 | `context7` is loaded from the workspace `.agents/mcp_config.json` | unverified |
 | M6 | The six lifecycle skills are discoverable in a project without Codex, and `/review` is not shadowed | unverified |
