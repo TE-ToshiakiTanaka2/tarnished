@@ -124,6 +124,8 @@ Claude Code + Codex CLI and cannot install Antigravity CLI; use
   `.agents/skills/flow/references/execution-<id>.md`
 - `.agents/mcp_config.json` — Antigravity CLI workspace MCP configuration
   (context7), installed only with `agy`
+- `.tarnished/review-agy.json` — Antigravity CLI external-review model and
+  reasoning effort, installed only with `agy`
 
 ### Codex CLI
 
@@ -147,11 +149,14 @@ The default generated `.codex/config.toml` remains `workspace-write` +
 ### Antigravity CLI
 
 Google's Antigravity CLI (`agy`) reads the same shared `.agents/skills/` and
-`AGENTS.md` as Codex CLI. Its only own project file is
-`.agents/mcp_config.json` (the context7 MCP server). Tarnished ships no
-`GEMINI.md`, `.agents/rules/`, `.agents/workflows/` or `.agents/agents/`, and
-no repository-level `agy` settings: model, reasoning effort and permissions
-stay in your own `~/.gemini/antigravity-cli/settings.json`.
+`AGENTS.md` as Codex CLI. Its own project files are
+`.agents/mcp_config.json` (the context7 MCP server) and
+`.tarnished/review-agy.json`. Tarnished ships no `GEMINI.md`,
+`.agents/rules/`, `.agents/workflows/` or `.agents/agents/`. There is one
+repository-level `agy` setting: the external-review model and reasoning
+effort in `.tarnished/review-agy.json` (shipped: Gemini Neon at high effort),
+used for review runs only. The interactive model, reasoning effort and
+permissions stay in your own `~/.gemini/antigravity-cli/settings.json`.
 
 **Installation.** `setup_agy` (`.devcontainer/scripts/setup_agy.sh`, the
 `# Antigravity CLI Setup` block of `post.sh`) runs the official installer as
@@ -200,8 +205,11 @@ Never make it the project default.
 availability first (`agy models` signed in, else `GEMINI_API_KEY`), sends the
 review prompt as one stream-json message, and passes a session-only policy
 that denies file writes, commands, MCP tools and web access, on top of your
-saved rules. It passes no model or effort. A review counts only when agy
-exits 0 with exactly one `init` event in `request-review` permission mode and
+saved rules. It passes `--model` and `--effort` only from
+`.tarnished/review-agy.json` in the reviewed worktree (see below). A review
+counts only when agy exits 0 with exactly one `init` event in
+`request-review` permission mode (whose `init.model` equals the requested
+model, when one was requested) and
 exactly one `SUCCESS` result containing a complete verdict line
 (`Overall: APPROVE`, `REQUEST_CHANGES` or `COMMENT`, one value), and nothing
 changed inside the reviewed worktree or its git directories: the runner
@@ -210,16 +218,44 @@ status-change time is newer than the start of the run. Anything else is a
 failed run and is never saved as a review. The runner detects any change
 inside the reviewed worktree and its git directories; effects outside them
 (other paths, network) are prevented only by `agy`'s own permission rules,
-which are unverified (checklist M7). The artifact records
-`Antigravity CLI (model: <label> (configured) | default, reasoning effort:
-inherited)`: the effort is whatever agy's own session setting is, and the
-runner does not resolve it.
+which are unverified (checklist M7).
+
+**Review model and effort.** `.tarnished/review-agy.json` holds `model` (an
+id listed by `agy models`) and `effort` (`none`, `low`, `medium`, `high`,
+`xhigh` or `max`); a `$comment` key carries guidance. The runner reads the
+copy in the reviewed worktree, so the file must be committed, and a branch
+that changes it is reviewed with, and attributed to, its own value. The
+values are validated as plain tokens before they become arguments; an
+invalid file, a value `agy` rejects, or an `init.model` that differs from the
+requested model is a failed run (exit 4), never a fallback to another model.
+The artifact records `Antigravity CLI (model: <model>, reasoning effort:
+<effort>)` from the runner's meta file. The model is confirmed by
+`init.model`; the effort is what was requested (when the model id names an
+effort, the two must agree). Interactive `agy` sessions never read the file,
+and nothing is written under `~/.gemini`.
+
+- *Unset a value*: set it to `null`. Nothing is passed for it and agy's own
+  setting applies, recorded as `<label> (configured)` or `default` for the
+  model and `inherited` for the effort. Without the file the runner behaves
+  the same way for both values.
+- *Change it per branch*: edit the file on the branch and commit it.
+- *Project root*: like `.codex/config.toml`, the file is refresh-managed in
+  an `agy` project, so container-start refresh replaces an edited copy with
+  the distributed one after a backup. For a lasting project value use a
+  custom catalog (`use_default_managed_paths: false`; see
+  `docs/maintenance.md`).
+- *API key*: whether the shipped model id is accepted on the API-key path
+  (`modelProvider: "gemini"`) is unverified. If `agy` rejects it, the run
+  fails with exit 4; set `model` to `null` to use the provider default.
 
 **Verification status.** `agy` is closed-source and self-updating. Its flags
 were checked against `agy --help` of version 1.5.27, but no signed-in run was
-possible while this flavor was implemented. None of the manual checklist items
-below has been run, so each is **unverified**, and the Antigravity CLI reviewer
-path is **not yet verified end to end against a signed-in CLI**. If a
+possible while this flavor was implemented. #339 ran the reviewer against a
+signed-in CLI (`agy` 1.6.1, account sign-in): the probe and one-line
+stream-json reviews with and without `.tarnished/review-agy.json` succeeded,
+and an invalid or unknown model failed with exit 4 (the evidence is in the
+#339 pull request). Only the items marked below were exercised; every other
+item is still **unverified**. If a
 documented behaviour does not hold, the reviewer reports a failed run rather
 than a review. The runner detects any change inside the reviewed worktree and
 its git directories; effects outside them (other paths, network) are
@@ -229,8 +265,8 @@ prevented only by `agy`'s own permission rules, which are unverified
 | Item | Check | Status |
 | --- | --- | --- |
 | M1 | Sign-in inside a container (URL + pasted code); sign-in required again after a rebuild | unverified |
-| M2 | `agy models` output and exit code signed in and signed out (the probe) | unverified |
-| M3 | A one-line stream-json prompt yields exactly one `SUCCESS` `result` event and exits 0 | unverified |
+| M2 | `agy models` output and exit code signed in and signed out (the probe) | signed in: verified (#339); signed out: unverified |
+| M3 | A one-line stream-json prompt yields exactly one `SUCCESS` `result` event and exits 0 | verified (#339) |
 | M4 | A prompt of at least 300 KB over stream-json | unverified |
 | M5 | `context7` is loaded from the workspace `.agents/mcp_config.json` | unverified |
 | M6 | The six lifecycle skills are discoverable in a project without Codex, and `/review` is not shadowed | unverified |

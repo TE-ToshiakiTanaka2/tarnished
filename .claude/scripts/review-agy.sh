@@ -21,8 +21,9 @@
 #   4  run failed: timeout, nonzero agy exit, not exactly one init event with
 #      permission_mode request-review, not exactly one result event, status
 #      other than SUCCESS, empty response, no complete verdict line,
-#      unparsable output, settings too large, or the change scan could not
-#      complete
+#      unparsable output, settings too large, an invalid review
+#      configuration, init.model differing from the requested model, or the
+#      change scan could not complete
 #   5  something changed inside the reviewed worktree or its git directories
 #
 # What is enforced, and by whom:
@@ -44,9 +45,14 @@
 #   writes to other paths and network access are prevented only by agy's
 #   permission rules. Any other process touching those trees during the run
 #   (for example an editor's git integration) also makes the run fail.
-# The runner passes no --model and no --effort: agy's own settings apply,
-# and effort is recorded as "inherited". It writes nothing under ~/.gemini
-# and nothing inside the worktree or its git directories.
+# Model and effort come only from .tarnished/review-agy.json in the reviewed
+# worktree (validated: model a plain id, effort none|low|medium|high|xhigh|max;
+# never eval'd). Without the file, or for an unset value, nothing is passed for
+# that value and agy's own setting applies (model recorded as "<label>
+# (configured)" or "default", effort as "inherited"). An invalid or rejected
+# value, or an init.model that differs from the requested model, is a failed
+# run (exit 4); the runner never falls back to another model. It writes nothing
+# under ~/.gemini and nothing inside the worktree or its git directories.
 # =============================================================================
 
 set -euo pipefail
@@ -65,6 +71,11 @@ readonly AGY_STDERR_TAIL=40
 readonly AGY_CHANGE_LIST_MAX=20
 readonly AGY_DENY_RULES='["write_file(*)","command(*)","mcp(*)","read_url(*)","execute_url(*)"]'
 readonly AGY_PERMISSION_MODE="request-review"
+# The external-review model and effort (#339), relative to the worktree root.
+readonly AGY_REVIEW_CONFIG=".tarnished/review-agy.json"
+readonly AGY_REVIEW_CONFIG_MAX_BYTES=4096
+readonly AGY_MODEL_PATTERN='^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$'
+readonly -a AGY_EFFORT_VALUES=(none low medium high xhigh max)
 # A complete verdict line: apart from optional Markdown emphasis and
 # surrounding whitespace, exactly "Overall: <one value>".
 readonly AGY_VERDICT_LINE='^\s*[*_]*\s*Overall\s*[*_]*\s*:\s*[*_]*\s*'\
@@ -77,6 +88,13 @@ META_FILE=""
 MARKER=""
 AUTH=""
 MODEL_LABEL="default"
+EFFORT_LABEL="inherited"
+REVIEW_MODEL=""
+REVIEW_EFFORT=""
+# absent | unreadable | valid | invalid; empty until the configuration is read.
+CONFIG_STATE=""
+CONFIG_REASON=""
+MODEL_CONFIRMED=false
 SCAN_ROOTS=()
 
 # Print a diagnostic to stderr.
@@ -115,9 +133,11 @@ write_meta() {
         err "could not write metadata to ${META_FILE}"
         return 0
     fi
-    if ! jq -n --arg auth "${AUTH:-}" --arg model "$MODEL_LABEL" --arg status "$1" \
+    if ! jq -n --arg auth "${AUTH:-}" --arg model "$MODEL_LABEL" --arg effort "$EFFORT_LABEL" \
+        --arg config "$CONFIG_STATE" --argjson confirmed "$MODEL_CONFIRMED" --arg status "$1" \
         --arg conversation_id "$2" --argjson unchanged "$3" '
-        {reviewer: "agy", auth: $auth, model: $model, effort: "inherited",
+        {reviewer: "agy", auth: $auth, model: $model, effort: $effort, config: $config,
+         model_confirmed: ($confirmed and $status == "SUCCESS"),
          status: $status, conversation_id: $conversation_id,
          worktree_unchanged: $unchanged}' > "$temp" || ! mv -fT "$temp" "$META_FILE"; then
         rm -f "$temp"
@@ -318,6 +338,104 @@ resolve_model_label() {
     fi
 }
 
+# True when <value> is one of AGY_EFFORT_VALUES.
+is_effort_value() {
+    local value
+    for value in "${AGY_EFFORT_VALUES[@]}"; do
+        [[ "$1" != "$value" ]] || return 0
+    done
+    return 1
+}
+
+# Mark the review configuration invalid with <reason> and return 1.
+config_invalid() {
+    CONFIG_STATE="invalid"
+    CONFIG_REASON="$1"
+    return 1
+}
+
+# Read and validate <worktree>/.tarnished/review-agy.json (#339). Sets
+# REVIEW_MODEL, REVIEW_EFFORT (empty = unset) and CONFIG_STATE (absent,
+# unreadable or valid), or returns 1 with CONFIG_STATE invalid and
+# CONFIG_REASON set. The values become agy arguments, so they are checked as
+# plain tokens twice (jq, then bash), never eval'd and never printed here.
+resolve_review_config() {
+    local dir="$1/.tarnished" file="$1/${AGY_REVIEW_CONFIG}" size efforts_json out
+    REVIEW_MODEL=""
+    REVIEW_EFFORT=""
+    CONFIG_REASON=""
+    CONFIG_STATE="absent"
+    # The parent is checked first: a dangling .tarnished symlink, or one to a
+    # directory without the file, is invalid rather than absent.
+    if [[ -L "$dir" ]]; then
+        config_invalid "symlinks are not allowed for the file or its .tarnished directory"
+        return 1
+    fi
+    [[ -e "$file" || -L "$file" ]] || return 0
+    if [[ -L "$file" ]]; then
+        config_invalid "symlinks are not allowed for the file or its .tarnished directory"
+        return 1
+    fi
+    [[ -f "$file" ]] || { config_invalid "not a regular file"; return 1; }
+    if [[ ! -r "$file" ]] || ! size="$(wc -c < "$file" 2> /dev/null)"; then
+        CONFIG_STATE="unreadable"
+        err "warning: cannot read ${file}; agy's own model and effort apply"
+        return 0
+    fi
+    size="${size//[[:space:]]/}"
+    if [[ "$size" -gt "$AGY_REVIEW_CONFIG_MAX_BYTES" ]]; then
+        config_invalid "larger than ${AGY_REVIEW_CONFIG_MAX_BYTES} bytes"
+        return 1
+    fi
+    efforts_json="$(printf '%s\n' "${AGY_EFFORT_VALUES[@]}" | jq -Rnc '[inputs]')"
+    # \A and \z, not ^ and $: in jq's regex $ also matches before a final
+    # newline, which would let "id\n" through.
+    if ! out="$(jq -rs --argjson efforts "$efforts_json" '
+        def plain: type == "string" and test("\\A[A-Za-z0-9][A-Za-z0-9._-]{0,127}\\z");
+        if length != 1 then "error\u001fexpected exactly one JSON value"
+        elif (.[0] | type) != "object" then "error\u001fthe top-level value is not an object"
+        else .[0] as $c
+            | ([$c | keys[] | select(. != "$comment" and . != "model" and . != "effort")]
+                | length) as $unknown
+            | if $unknown > 0 then
+                "error\u001f\($unknown) unknown key(s); allowed: $comment, model, effort"
+            elif ($c | has("$comment")) and ($c["$comment"] | type) != "string" then
+                "error\u001f$comment is not a string"
+            elif $c.model != null and ($c.model | plain | not) then
+                "error\u001fmodel is not a plain model id"
+            elif $c.effort != null and ($c.effort as $e | $efforts | index([$e]) == null) then
+                "error\u001feffort is not one of \($efforts | join(", "))"
+            else "ok\u001f\($c.model // "")\u001f\($c.effort // "")"
+            end
+        end' "$file" 2> /dev/null)"; then
+        config_invalid "not valid JSON"
+        return 1
+    fi
+    local kind model="" effort=""
+    IFS=$'\x1f' read -r kind model effort <<< "$out" || true
+    if [[ "$kind" != "ok" ]]; then
+        config_invalid "${model:-invalid content}"
+        return 1
+    fi
+    if [[ -n "$model" ]] && [[ ! "$model" =~ $AGY_MODEL_PATTERN ]]; then
+        config_invalid "model is not a plain model id"
+        return 1
+    fi
+    if [[ -n "$effort" ]] && ! is_effort_value "$effort"; then
+        config_invalid "effort is not one of ${AGY_EFFORT_VALUES[*]}"
+        return 1
+    fi
+    # A model id whose last "-" segment names an effort must agree with it.
+    if [[ -n "$effort" ]] && [[ "$model" == *-* ]] && is_effort_value "${model##*-}" &&
+        [[ "${model##*-}" != "$effort" ]]; then
+        config_invalid "the effort named by the model id differs from effort"
+        return 1
+    fi
+    REVIEW_MODEL="$model"
+    REVIEW_EFFORT="$effort"
+    CONFIG_STATE="valid"
+}
+
 # Report a failed run (exit 4) with the reason, the error field and the tail
 # of agy's stderr. Once the run has started, the change scan runs again
 # after the metadata is written, so it is the last check.
@@ -427,6 +545,16 @@ main() {
     fi
 
     resolve_model_label
+    if ! resolve_review_config "$worktree"; then
+        fail_run "invalid review configuration ${worktree}/${AGY_REVIEW_CONFIG}: ${CONFIG_REASON}" \
+            "CONFIG_INVALID" "" ""
+    fi
+    [[ -z "$REVIEW_MODEL" ]] || MODEL_LABEL="$REVIEW_MODEL"
+    EFFORT_LABEL="${REVIEW_EFFORT:-inherited}"
+    local -a model_args=()
+    [[ -z "$REVIEW_MODEL" ]] || model_args+=(--model "$REVIEW_MODEL")
+    [[ -z "$REVIEW_EFFORT" ]] || model_args+=(--effort "$REVIEW_EFFORT")
+
     local provider="" settings_json
     [[ "$AUTH" != "api-key" ]] || provider="gemini"
     settings_json="$(build_settings "$provider")"
@@ -447,7 +575,7 @@ main() {
         cd "$worktree" &&
             timeout --kill-after=30 "$timeout_s" "$agy_bin" \
                 --input-format stream-json --output-format stream-json \
-                --disable-slash-commands --settings "$settings_json" \
+                --disable-slash-commands --settings "$settings_json" "${model_args[@]}" \
                 < "${TMP_DIR}/input.ndjson" > "${TMP_DIR}/agy.out" 2> "${TMP_DIR}/agy.err"
     ) || rc=$?
 
@@ -473,13 +601,27 @@ main() {
     inits="$(events_named init)"
     init_count="$(grep -c . <<< "$inits" || true)"
     if [[ "$init_count" -ne 1 ]]; then
-        fail_run "expected exactly one init event, got ${init_count}" "ERROR" \
-            "$conversation_id" "$error_field"
+        local init_reason="expected exactly one init event, got ${init_count}"
+        if [[ "$init_count" -eq 0 ]] && [[ "${#model_args[@]}" -gt 0 ]]; then
+            init_reason+=" (requested ${model_args[*]} from ${AGY_REVIEW_CONFIG}; check agy models)"
+        fi
+        fail_run "$init_reason" "ERROR" "$conversation_id" "$error_field"
     fi
     permission_mode="$(jq -r '.init.permission_mode // "" | strings' <<< "$inits")"
     if [[ "$permission_mode" != "$AGY_PERMISSION_MODE" ]]; then
         local reason="init permission_mode is '${permission_mode:-missing}'"
         fail_run "${reason}, not ${AGY_PERMISSION_MODE}" "ERROR" "$conversation_id" "$error_field"
+    fi
+    # Compared inside jq: command substitution would strip a trailing newline
+    # and drop NULs, so "m-1\n" would pass for m-1. The printed value is only
+    # a sanitized copy for the message.
+    if [[ -n "$REVIEW_MODEL" ]] &&
+        ! jq -e --arg model "$REVIEW_MODEL" '.init.model == $model' <<< "$inits" > /dev/null; then
+        local init_model
+        init_model="$(jq -r '.init.model // "" | strings | .[0:128] | gsub("[^ -~]"; "?")' \
+            <<< "$inits")"
+        fail_run "init model is '${init_model:-missing}', not the requested '${REVIEW_MODEL}'" \
+            "MODEL_MISMATCH" "$conversation_id" "$error_field"
     fi
 
     if [[ "$rc" -ne 0 ]]; then
@@ -498,6 +640,7 @@ main() {
             "NO_RESULT" "$conversation_id" "$error_field"
     fi
 
+    [[ -z "$REVIEW_MODEL" ]] || MODEL_CONFIRMED=true
     write_meta "SUCCESS" "$conversation_id" true
     # The change scan is the last check, after every write the runner makes.
     verify_unchanged false

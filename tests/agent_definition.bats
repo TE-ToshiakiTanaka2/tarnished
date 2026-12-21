@@ -51,7 +51,7 @@ _agents() {
     _agents agent_field agy reads_shared
     assert_output "true"
     _agents agent_field agy destinations
-    assert_output ".agents/mcp_config.json"
+    assert_output ".agents/mcp_config.json,.tarnished/review-agy.json"
 }
 
 @test "post.sh markers are derived from the display names" {

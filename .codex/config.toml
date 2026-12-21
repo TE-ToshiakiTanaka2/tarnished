@@ -3,9 +3,10 @@
 
 # Session and review model, pinned rather than always-latest: /review records the
 # resolved model and reasoning effort in the review artifact, so the pair
-# below is what reviews are attributed to. Validate any change with
-# `codex exec --strict-config` before committing it.
-model = "gpt-6-astra"
+# below is what reviews are attributed to. This file is their only declaration
+# site. Validate any change with `codex exec --strict-config` plus a minimal
+# runtime check (a one-line prompt with the new values) before committing it.
+model = "gpt-6.3-astra"
 model_reasoning_effort = "high"
 
 # Approval policy: ask when required by the active execution policy

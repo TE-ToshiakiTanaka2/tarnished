@@ -8,7 +8,7 @@ Translate Claude tool names to Antigravity capabilities: Read/Glob/Grep to file 
 
 ## Session defaults and roles
 
-The session model and reasoning effort are the user's own `agy` settings (`/model`, `/effort`). Tarnished pins neither and ships no repository-level `agy` settings. Never pass a Claude or Codex model ID to `agy`. `designer` and `executor` subagents inherit the session model.
+The interactive session model and reasoning effort are your own `agy` settings (`/model`, `/effort`); Tarnished does not change them. The external-review model and effort are the one repository-level `agy` setting: `.tarnished/review-agy.json`, which `.claude/scripts/review-agy.sh` passes to review runs only. Never pass a Claude or Codex model ID to `agy`. `designer` and `executor` subagents inherit the session model.
 
 ## Skill invocation
 

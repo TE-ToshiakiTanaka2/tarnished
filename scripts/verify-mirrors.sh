@@ -70,6 +70,8 @@ check_pair "codex: config.toml" \
 # --- Antigravity CLI (agy) projections vs agy template (#336) ----------------
 check_pair "agy: .agents/mcp_config.json" \
     ".agents/mcp_config.json" "templates/agy/.agents/mcp_config.json"
+check_pair "agy: .tarnished/review-agy.json" \
+    ".tarnished/review-agy.json" "templates/agy/.tarnished/review-agy.json"
 
 # --- Shared workflow source vs agent-workflows template ---------------------
 # The template ships without erd/ (generated at scaffold time from the claude

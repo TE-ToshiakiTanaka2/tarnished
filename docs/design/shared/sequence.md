@@ -408,14 +408,15 @@ sequenceDiagram
         else probe exit 0
             Claude->>Claude: collect git diff + design.md + issue Requirements, write prompt to a temp file
             Claude->>Runner: --worktree ISSUE_WORKTREE --prompt-file --meta-file
+            Runner->>Runner: read ISSUE_WORKTREE/.tarnished/review-agy.json: absent or unreadable → pass nothing, invalid → exit 4 CONFIG_INVALID with no headless run, valid → model M and effort E
             Runner->>Runner: session settings (saved rules + deny write/command/mcp/url), scan roots (worktree + git dirs), fingerprint F1, change-scan marker
-            Runner->>Agy: one stream-json user line on stdin, --settings, --disable-slash-commands (timeout)
-            Agy-->>Runner: NDJSON events incl. one result {status, response}
-            Runner->>Runner: ctime scan + fingerprint F2, then the success predicate (one init with request-review, one SUCCESS result, complete Overall line)
+            Runner->>Agy: one stream-json user line on stdin, --settings, --disable-slash-commands, [--model M] [--effort E] (timeout)
+            Agy-->>Runner: NDJSON events incl. one init {permission_mode, model} and one result {status, response}
+            Runner->>Runner: ctime scan + fingerprint F2, then the success predicate (one init with request-review and init.model == M when requested, one SUCCESS result, complete Overall line)
             alt exit 0
-                Runner-->>Claude: response + meta (model label configured or default, effort inherited)
-                Claude->>Claude: save review.md with "Antigravity CLI (model: …, reasoning effort: inherited)"
-            else exit 4 (run failed) or 5 (changed inside the worktree or git dirs)
+                Runner-->>Claude: response + meta (model M or saved label configured or default, effort E or inherited, model_confirmed)
+                Claude->>Claude: save review.md with "Antigravity CLI (model: meta model, reasoning effort: meta effort)"
+            else exit 4 (run failed, invalid or rejected configuration, init.model mismatch) or 5 (changed inside the worktree or git dirs)
                 Runner-->>Claude: reason
                 Claude-->>Dev: failed external run, never saved, show error output and offer the Claude-native fallback
             end

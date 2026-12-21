@@ -7,6 +7,8 @@
 # - Shared agent assets (AGENTS.md, .agents/skills) through the common.sh
 #   install_shared_agent_assets helper (agy reads them; #335)
 # - Workspace MCP configuration (.agents/mcp_config.json, context7)
+# - External-review model and reasoning effort (.tarnished/review-agy.json),
+#   read by .claude/scripts/review-agy.sh for review runs only (#339)
 # - Antigravity CLI installation script for post-creation setup (official
 #   installer into ~/.local/bin; no sudo, no devcontainer feature)
 # - A devcontainer overlay that puts ~/.local/bin on PATH (remoteEnv)
@@ -42,11 +44,19 @@ plugin_copy() {
 
     print_info "Copying Antigravity CLI template files..."
 
-    # Workspace MCP configuration (the only agy-owned project file)
+    # Workspace MCP configuration (agy-owned project file)
     if [[ -f "${PLUGIN_DIR}/.agents/mcp_config.json" ]]; then
         mkdir -p "${target_dir}/.agents"
         copy_with_confirm "${PLUGIN_DIR}/.agents/mcp_config.json" \
             "${target_dir}/.agents/mcp_config.json"
+    fi
+
+    # External-review model and reasoning effort (agy-owned project file;
+    # .tarnished/ is tracked, so no gitignore block is needed; #339)
+    if [[ -f "${PLUGIN_DIR}/.tarnished/review-agy.json" ]]; then
+        mkdir -p "${target_dir}/.tarnished"
+        copy_with_confirm "${PLUGIN_DIR}/.tarnished/review-agy.json" \
+            "${target_dir}/.tarnished/review-agy.json"
     fi
 
     # Shared agent assets (AGENTS.md + .agents/skills): installed by the
