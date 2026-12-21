@@ -351,7 +351,7 @@ load_state() {
 readonly -a AGENT_DEFINITIONS=(
     "claude|Claude Code|claude|always|false|"
     "codex|Codex CLI|codex|optional|true|.codex/config.toml"
-    "agy|Antigravity CLI|agy|optional|true|.agents/mcp_config.json"
+    "agy|Antigravity CLI|agy|optional|true|.agents/mcp_config.json,.tarnished/review-agy.json"
 )
 readonly -a SHARED_AGENT_DESTINATIONS=(".agents/skills")
 readonly -a AI_PROFILE_LEGACY_VALUES=("claude-main" "codex-main" "dual")

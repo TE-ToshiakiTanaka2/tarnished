@@ -178,6 +178,7 @@ if ! declare -p MANIFEST_EXCLUDE_GLOBS &>/dev/null; then
         # Agent-owned refresh destinations appended in updater code from the
         # agent definition (not default refresh.json rows; #336).
         ".agents/mcp_config.json"
+        ".tarnished/review-agy.json"
         ".tarnished/workflows/issue.md"
         ".tarnished/workflows/flow.md"
         ".tarnished/workflows/implement.md"
