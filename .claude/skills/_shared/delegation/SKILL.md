@@ -51,7 +51,7 @@ A non-null `roles.<role>.model` is specific to the vendor of the actual dispatch
 | `orchestrator` | `.claude/settings.json :: model` | `claude-fable-5-2` | `.claude/settings.json :: effortLevel` | `high` |
 | `designer` | `.claude/agents/designer.md` frontmatter `model:` | `claude-opus-5-5[1m]` | `.claude/agents/designer.md` frontmatter `effort:` | `high` |
 | `executor` | `.claude/agents/executor.md` frontmatter `model:` | `claude-opus-5-5` | `.claude/agents/executor.md` frontmatter `effort:` | `medium` |
-| `external-reviewer` | the selected reviewer row's source in `.claude/skills/review/SKILL.md` (Codex: `.codex/config.toml :: model`) | reviewer-owned | the selected row's source (Codex: `.codex/config.toml :: model_reasoning_effort`) | reviewer-owned |
+| `external-reviewer` | the selected reviewer row's source in `.claude/skills/review/SKILL.md` (Codex: `.codex/config.toml :: model`; Antigravity CLI: `.tarnished/review-agy.json :: model`) | reviewer-owned | the selected row's source (Codex: `.codex/config.toml :: model_reasoning_effort`; Antigravity CLI: `.tarnished/review-agy.json :: effort`) | reviewer-owned |
 
 The orchestrator is the session rather than a subagent, so no frontmatter channel reaches it; `.claude/settings.json` is its only channel — `model`, read once at session start, and the top-level `effortLevel` (`low`, `medium`, `high` or `xhigh`; `max` is not accepted there). A per-model `modelSettings.<model-id>.effortLevel` entry, which `/effort` writes, takes precedence over the top-level key, so a developer's own `/effort` choice wins over the shipped default.
 
@@ -80,7 +80,7 @@ Bindings live in `.tarnished/agent-profile.json`:
 }
 ```
 
-`external-reviewer` carries no `model` key: its model and reasoning effort come from the reviewer CLI's own config, which is their single source.
+`external-reviewer` carries no `model` key: its model and reasoning effort come from the reviewer's configuration file named in its `/review` table row (Codex: `.codex/config.toml`; Antigravity CLI: `.tarnished/review-agy.json`), which is their single declaration site.
 
 - `"primary"` and `"review"` are indirections resolved through the role rule in `.tarnished/workflows/README.md` ("Which role you hold"), in this order: in a `dual` profile, `"primary"` is the active dispatcher — the agent running the session — and the dual model rule above applies; otherwise `"primary"` / `"review"` resolve to `primary_agent_id` / `review_agent_id` when present and rendered (`"none"` means no configured reviewer); otherwise to the sibling `primary_agent` / `review_agent` display strings through the legacy table (`Claude Code` → `claude`, `Codex CLI` → `codex`, `Manual review` / `Cross-agent review` → no configured reviewer).
 - This file is not refresh-managed, so a downstream edit survives every container start.
