@@ -1392,6 +1392,9 @@ _agy_default_catalog() {
     mkdir -p "$UPSTREAM_WORK/templates/agy/.agents" "$UPSTREAM_WORK/templates/codex/.agents/skills" \
         "$UPSTREAM_WORK/templates/codex/.codex" "$UPSTREAM_WORK/templates/agent-workflows/.tarnished"
     echo '{"mcpServers":{"context7":{"command":"npx"}}}' > "$UPSTREAM_WORK/templates/agy/.agents/mcp_config.json"
+    # #339: the second agy destination.
+    mkdir -p "$UPSTREAM_WORK/templates/agy/.tarnished"
+    echo '{"model":"upstream-model","effort":"high"}' > "$UPSTREAM_WORK/templates/agy/.tarnished/review-agy.json"
     echo shared > "$UPSTREAM_WORK/templates/codex/.agents/skills/flow.md"
     echo 'model = "upstream"' > "$UPSTREAM_WORK/templates/codex/.codex/config.toml"
     echo '{"permissions":{}}' > "$UPSTREAM_WORK/templates/claude/.claude/settings.json"
@@ -1406,7 +1409,7 @@ _agy_default_catalog() {
 _agy_project() {
     rm -rf "$PROJECT/.codex" "$PROJECT/.agents" "$PROJECT/.claude" "$PROJECT/.tarnished/refresh-state.json" \
         "$PROJECT/.tarnished/backups" "$PROJECT/.tarnished-manifest.json" \
-        "$PROJECT/.tarnished/agent-profile.json"
+        "$PROJECT/.tarnished/agent-profile.json" "$PROJECT/.tarnished/review-agy.json"
     [[ "$1" == absent ]] || printf '%s\n' "$1" > "$PROJECT/.tarnished/agent-profile.json"
     if [[ -n "${2:-}" ]]; then
         jq -n --argjson o "$2" '{manifest_version:2, scaffold_options:$o, files:{}}' \
@@ -1640,4 +1643,112 @@ _assert_user_mcp_untouched() {
             done
         done < <(agent_ids)' _ "$COMMON_SH"
     assert_success
+}
+
+# --- #339 agy review configuration (.tarnished/review-agy.json) ---------------
+
+USER_REVIEW='{"model":"my-own-model","effort":"low"}'
+
+_upstream_review() { cat "$UPSTREAM_WORK/templates/agy/.tarnished/review-agy.json"; }
+
+# The user's file is byte-identical, unbacked-up and absent from the state.
+_assert_user_review_untouched() {
+    assert_equal "$(cat "$PROJECT/.tarnished/review-agy.json")" "$USER_REVIEW"
+    run find "$PROJECT/.tarnished" -path '*/backups/*' -name review-agy.json
+    assert_output ""
+    if [[ -f "$PROJECT/.tarnished/refresh-state.json" ]]; then
+        run jq -e '.entries | has(".tarnished/review-agy.json")' \
+            "$PROJECT/.tarnished/refresh-state.json"
+        assert_failure
+    fi
+}
+
+@test "#339 agy named in the profile or only in the manifest installs .tarnished/review-agy.json" {
+    _agy_default_catalog
+    _agy_project "$AGY_IDS"
+    run local_refresh
+    assert_success
+    assert_equal "$(cat "$PROJECT/.tarnished/review-agy.json")" "$(_upstream_review)"
+    _agy_project absent '{"ai_profile":"claude-main","codex_enabled":false,"primary_agent_id":"claude","review_agent_id":"agy","installed_agents":["claude","agy"]}'
+    run local_refresh
+    assert_success
+    assert_equal "$(cat "$PROJECT/.tarnished/review-agy.json")" "$(_upstream_review)"
+}
+
+@test "#339 Claude-only and Codex-only projects never receive .tarnished/review-agy.json" {
+    _agy_default_catalog
+    local p
+    for p in "$CLAUDE_IDS" "$CODEX_IDS"; do
+        _agy_project "$p"
+        run local_refresh
+        assert_success
+        assert [ ! -e "$PROJECT/.tarnished/review-agy.json" ]
+    done
+}
+
+@test "#339 an edited review-agy.json in an agy project is backed up, then replaced" {
+    _agy_default_catalog
+    _agy_project "$AGY_IDS"
+    local_refresh >/dev/null
+    printf '%s' "$USER_REVIEW" > "$PROJECT/.tarnished/review-agy.json"
+    run local_refresh
+    assert_success
+    assert_equal "$(cat "$PROJECT/.tarnished/review-agy.json")" "$(_upstream_review)"
+    run find "$PROJECT/.tarnished/backups" -path '*/.tarnished/review-agy.json'
+    [[ -n "$output" ]]
+    assert_equal "$(cat "$output")" "$USER_REVIEW"
+}
+
+@test "#339 B1: a user-authored review-agy.json survives in every project without agy" {
+    _agy_default_catalog
+    local p
+    for p in "$CLAUDE_IDS" "$CODEX_IDS" "$PRE335_CODEX" absent; do
+        _agy_project "$p"
+        printf '%s' "$USER_REVIEW" > "$PROJECT/.tarnished/review-agy.json"
+        [[ "$p" != "$PRE335_CODEX" ]] || mkdir -p "$PROJECT/.agents/skills"
+        run local_refresh
+        assert_success
+        _assert_user_review_untouched
+        run local_refresh
+        assert_success
+        _assert_user_review_untouched
+    done
+}
+
+@test "#339 workspace shape: unrendered profile leaves review-agy.json alone" {
+    _agy_default_catalog
+    _agy_project "$(cat "${REPO_ROOT}/templates/agent-workflows/.tarnished/agent-profile.json")"
+    printf '%s' "$USER_REVIEW" > "$PROJECT/.tarnished/review-agy.json"
+    run local_refresh
+    assert_success
+    _assert_user_review_untouched
+}
+
+@test "#339 the pre-#339 updater fixture is the hash recorded in refresh-legacy.json" {
+    local fixture="${REPO_ROOT}/tests/fixtures/refresh-assets.pre-339.sh" hash
+    hash="sha256:$(sha256sum "$fixture" | cut -d' ' -f1)"
+    assert_equal "$hash" \
+        "sha256:2b1d7f101fb740485bc0619f810c8931c170925241f629a30dbca149a7b73fc6"
+    run jq -e --arg h "$hash" \
+        '.helper_hashes | any(.commit == "29428068a75e32be6738376d9ba369086b79f42d" and .sha256 == $h)' \
+        "${REPO_ROOT}/scripts/lib/refresh-legacy.json"
+    assert_success
+    # The earlier entries are kept, in order, with the #339 entry last.
+    run jq -r '.helper_hashes[].commit[0:7]' "${REPO_ROOT}/scripts/lib/refresh-legacy.json"
+    assert_output $'73744d6\n46f7be7\nf136b29\n0860b09\n091017e\n2942806'
+}
+
+@test "#339 the pre-#339 updater against the new upstream installs no review-agy.json" {
+    _agy_default_catalog
+    cp "${REPO_ROOT}/tests/fixtures/refresh-assets.pre-339.sh" "$SUT"
+    _agy_project "$AGY_IDS"
+    run local_refresh
+    assert_success
+    assert_equal "$(cat "$PROJECT/.agents/mcp_config.json")" "$(_upstream_mcp)"
+    assert [ ! -e "$PROJECT/.tarnished/review-agy.json" ]
+    _agy_project "$CLAUDE_IDS"
+    run local_refresh
+    assert_success
+    assert [ ! -e "$PROJECT/.tarnished/review-agy.json" ]
+    assert [ ! -e "$PROJECT/.agents" ]
 }

@@ -901,3 +901,42 @@ _fresh_project() {
         [[ ! -e .codex ]]
     done
 }
+
+# -----------------------------------------------------------------------------
+# #339: agy review configuration (.tarnished/review-agy.json)
+# -----------------------------------------------------------------------------
+
+@test "#339: --refresh and root --upgrade replace the #336 updater and install .tarnished/review-agy.json" {
+    local mode updater_hash user='{"model":"my-own-model","effort":"low"}'
+    for mode in --refresh --upgrade; do
+        _fresh_project --primary agy --reviewer claude
+        cp "${SCRIPT_DIR}/tests/fixtures/refresh-assets.pre-339.sh" .devcontainer/scripts/refresh-assets.sh
+        updater_hash="sha256:$(sha256sum .devcontainer/scripts/refresh-assets.sh | cut -d' ' -f1)"
+        jq --arg h "$updater_hash" '.files[".devcontainer/scripts/refresh-assets.sh"] = $h' \
+            .tarnished-manifest.json > "$SCRATCH/m"
+        mv "$SCRATCH/m" .tarnished-manifest.json
+        # --refresh: a project scaffolded before #339 has no configuration.
+        # --upgrade: a developer's differing copy is backed up, then replaced.
+        if [[ "$mode" == --refresh ]]; then
+            git rm -q .tarnished/review-agy.json
+        else
+            printf '%s' "$user" > .tarnished/review-agy.json
+        fi
+        git add -A
+        git commit -q -m "pre-#339 updater"
+        run bash "$SETUP_SH" "$mode" -y
+        if [[ "$status" -ne 0 ]]; then
+            echo "mode=$mode failed: $output" >&2
+            return 1
+        fi
+        cmp .devcontainer/scripts/refresh-assets.sh \
+            "${SCRIPT_DIR}/templates/core/.devcontainer/scripts/refresh-assets.sh"
+        cmp .tarnished/review-agy.json "${SCRIPT_DIR}/templates/agy/.tarnished/review-agy.json"
+        if [[ "$mode" == --upgrade ]]; then
+            local backup
+            backup="$(find .tarnished -path '*/backups/*/.tarnished/review-agy.json')"
+            [[ -n "$backup" ]]
+            [[ "$(cat "$backup")" == "$user" ]]
+        fi
+    done
+}
