@@ -248,6 +248,7 @@ classDiagram
         +agent_enabled(id)
         +legacy_codex_evidence()
         +shared_assets_enabled()
+        +path_gated_off(path)
         +row_gated_off(row)
         +derived agent destination rows
     }

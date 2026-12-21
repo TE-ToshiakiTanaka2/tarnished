@@ -1752,3 +1752,75 @@ _assert_user_review_untouched() {
     assert [ ! -e "$PROJECT/.tarnished/review-agy.json" ]
     assert [ ! -e "$PROJECT/.agents" ]
 }
+
+# --- #339 per-file gating under a broad custom mapping -----------------------
+
+# _broad_mapping <dst> <gated-relative> <upstream-json>: a custom catalog whose
+# single row maps the upstream directory "broad" onto <dst>, holding the agent
+# destination <dst>/<gated-relative> and an ungated sibling.
+_broad_mapping() {
+    mkdir -p "$UPSTREAM_WORK/broad/$(dirname "$2")" "$UPSTREAM_WORK/broad/shared-notes"
+    printf '%s\n' "$3" > "$UPSTREAM_WORK/broad/$2"
+    echo sibling-v1 > "$UPSTREAM_WORK/broad/shared-notes/sibling.md"
+    commit_upstream
+    jq --arg dst "$1" '.managed_paths = [{src:"broad",dst:$dst}]' \
+        "$PROJECT/.tarnished/refresh.json" > "$SCRATCH/config"
+}
+
+@test "#339 a broad .tarnished mapping leaves review-agy.json alone without agy" {
+    _broad_mapping .tarnished review-agy.json '{"model":"upstream-model"}'
+    _agy_project "$CLAUDE_IDS"
+    printf '%s' "$USER_REVIEW" > "$PROJECT/.tarnished/review-agy.json"
+    run local_refresh --config "$SCRATCH/config"
+    assert_success
+    _assert_user_review_untouched
+    assert_equal "$(cat "$PROJECT/.tarnished/shared-notes/sibling.md")" sibling-v1
+    run jq -e '.entries | has(".tarnished/shared-notes/sibling.md")' \
+        "$PROJECT/.tarnished/refresh-state.json"
+    assert_success
+}
+
+@test "#339 a broad .agents mapping leaves mcp_config.json alone without agy" {
+    _broad_mapping .agents mcp_config.json '{"mcpServers":{"upstream":{}}}'
+    # A shared destination under the same broad mapping stays gated too.
+    mkdir -p "$UPSTREAM_WORK/broad/skills"
+    echo shared > "$UPSTREAM_WORK/broad/skills/flow.md"
+    commit_upstream
+    _agy_project "$CLAUDE_IDS"
+    mkdir -p "$PROJECT/.agents"
+    printf '%s' "$USER_MCP" > "$PROJECT/.agents/mcp_config.json"
+    run local_refresh --config "$SCRATCH/config"
+    assert_success
+    _assert_user_mcp_untouched
+    assert_equal "$(cat "$PROJECT/.agents/shared-notes/sibling.md")" sibling-v1
+    assert [ ! -e "$PROJECT/.agents/skills" ]
+}
+
+@test "#339 with agy enabled a broad mapping refreshes review-agy.json; disabling freezes it" {
+    _broad_mapping .tarnished review-agy.json '{"model":"upstream-model"}'
+    _agy_project "$AGY_IDS"
+    run local_refresh --config "$SCRATCH/config"
+    assert_success
+    assert_equal "$(cat "$PROJECT/.tarnished/review-agy.json")" '{"model":"upstream-model"}'
+    printf '%s' "$USER_REVIEW" > "$PROJECT/.tarnished/review-agy.json"
+    run local_refresh --config "$SCRATCH/config"
+    assert_success
+    assert_equal "$(cat "$PROJECT/.tarnished/review-agy.json")" '{"model":"upstream-model"}'
+    run find "$PROJECT/.tarnished/backups" -path '*/.tarnished/review-agy.json'
+    [[ -n "$output" ]]
+    # Once agy is no longer enabled, a prior-state candidate is not touched:
+    # upstream removing the file neither removes it nor drops its entry.
+    local entry_before
+    entry_before="$(jq -cS '.entries[".tarnished/review-agy.json"]' "$PROJECT/.tarnished/refresh-state.json")"
+    [[ "$entry_before" != null ]]
+    printf '%s\n' "$CLAUDE_IDS" > "$PROJECT/.tarnished/agent-profile.json"
+    git -C "$UPSTREAM_WORK" rm -q broad/review-agy.json
+    echo sibling-v2 > "$UPSTREAM_WORK/broad/shared-notes/sibling.md"
+    commit_upstream
+    run local_refresh --config "$SCRATCH/config"
+    assert_success
+    assert_equal "$(cat "$PROJECT/.tarnished/review-agy.json")" '{"model":"upstream-model"}'
+    assert_equal "$(jq -cS '.entries[".tarnished/review-agy.json"]' "$PROJECT/.tarnished/refresh-state.json")" \
+        "$entry_before"
+    assert_equal "$(cat "$PROJECT/.tarnished/shared-notes/sibling.md")" sibling-v2
+}

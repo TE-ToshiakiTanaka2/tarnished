@@ -496,12 +496,14 @@ compute_agent_gates() {
     fi
 }
 
-# 0 when the row's dst equals or lies under a destination of a disabled agent,
-# or under a shared destination while no enabled agent reads shared assets.
-row_gated_off() {
-    local dst record id destination
+# 0 when the relative <path> equals or lies under a destination of a disabled
+# agent, or under a shared destination while no enabled agent reads shared
+# assets. Applied to whole rows (row_gated_off) and, for a broad mapping whose
+# dst only contains such a destination, to every candidate path inside it
+# (reconcile_mapping).
+path_gated_off() {
+    local dst="$1" record id destination
     local -a destinations=()
-    dst=$(jq -r '.dst' <<< "$1" 2>/dev/null) || return 1
     for record in "${AGENT_DEFINITIONS[@]}"; do
         id="${record%%|*}"
         IFS=',' read -r -a destinations <<< "$(agent_def_field "$id" 5)"
@@ -521,6 +523,13 @@ row_gated_off() {
         done
     fi
     return 1
+}
+
+# 0 when the row's dst is gated off (path_gated_off).
+row_gated_off() {
+    local dst
+    dst=$(jq -r '.dst' <<< "$1" 2>/dev/null) || return 1
+    path_gated_off "$dst"
 }
 
 # Mandatory refresh rows owned by agents, derived from the definition: one
@@ -786,6 +795,11 @@ reconcile_mapping() {
         fi
     done
     for path in "${!CANDIDATES[@]}"; do
+        # A gated path under a broad mapping is left entirely alone: not
+        # reconciled, backed up or removed, and its state entry is kept as is.
+        if path_gated_off "$path"; then
+            continue
+        fi
         relative="${path#"$dst"}"
         reconcile_file "$path" "$src_abs$relative" "${overlay_abs:+$overlay_abs$relative}" "$mapping" "$removal_proven"
     done
