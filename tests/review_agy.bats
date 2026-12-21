@@ -586,6 +586,21 @@ _assert_no_forbidden_flags() {
     assert_equal "$status" 4
     [[ ! -e "$SCRATCH/argv" ]]
     rm "$WT/.tarnished"
+    # A symlinked parent is invalid even when the file is not reachable
+    # through it: a dangling link, or a link to a directory without the file.
+    local target
+    mkdir -p "$SCRATCH/emptydir"
+    for target in "$SCRATCH/no-such-dir" "$SCRATCH/emptydir"; do
+        rm -f "$SCRATCH/argv" "$SCRATCH/meta.json"
+        ln -s "$target" "$WT/.tarnished"
+        _run
+        assert_equal "$status" 4
+        [[ ! -e "$SCRATCH/argv" ]]
+        [[ "$stderr" == *"symlinks are not allowed"* ]]
+        assert_equal "$(jq -r '.status' "$SCRATCH/meta.json")" "CONFIG_INVALID"
+        assert_equal "$(jq -r '.config' "$SCRATCH/meta.json")" "invalid"
+        rm "$WT/.tarnished"
+    done
     mkdir -p "$WT/.tarnished/review-agy.json"
     touch "$WT/.tarnished/review-agy.json/keep"
     _run
@@ -630,7 +645,11 @@ _assert_no_forbidden_flags() {
     for init in \
         '{"event":"init","init":{"permission_mode":"request-review","model":"other"}}' \
         '{"event":"init","init":{"permission_mode":"request-review"}}' \
-        '{"event":"init","init":{"permission_mode":"request-review","model":"m-1 "}}'; do
+        '{"event":"init","init":{"permission_mode":"request-review","model":"m-1 "}}' \
+        '{"event":"init","init":{"permission_mode":"request-review","model":"m-1\n"}}' \
+        '{"event":"init","init":{"permission_mode":"request-review","model":"m-1\n\n"}}' \
+        '{"event":"init","init":{"permission_mode":"request-review","model":"m-1\u0000"}}' \
+        '{"event":"init","init":{"permission_mode":"request-review","model":"m\u0000-1"}}'; do
         MOCK_INIT="$init" _run
         assert_equal "$status" 4
         assert_output ""
@@ -641,6 +660,9 @@ _assert_no_forbidden_flags() {
     [[ "$stderr" == *"init model is 'other', not the requested 'm-1'"* ]]
     MOCK_INIT='{"event":"init","init":{"permission_mode":"request-review"}}' _run
     [[ "$stderr" == *"init model is 'missing', not the requested 'm-1'"* ]]
+    # Control characters are not echoed raw.
+    MOCK_INIT='{"event":"init","init":{"permission_mode":"request-review","model":"m-1\n"}}' _run
+    [[ "$stderr" == *"init model is 'm-1?', not the requested 'm-1'"* ]]
 }
 
 @test "config: read from --worktree, not from the current directory" {

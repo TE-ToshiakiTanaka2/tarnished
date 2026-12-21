@@ -365,8 +365,14 @@ resolve_review_config() {
     REVIEW_EFFORT=""
     CONFIG_REASON=""
     CONFIG_STATE="absent"
+    # The parent is checked first: a dangling .tarnished symlink, or one to a
+    # directory without the file, is invalid rather than absent.
+    if [[ -L "$dir" ]]; then
+        config_invalid "symlinks are not allowed for the file or its .tarnished directory"
+        return 1
+    fi
     [[ -e "$file" || -L "$file" ]] || return 0
-    if [[ -L "$dir" ]] || [[ -L "$file" ]]; then
+    if [[ -L "$file" ]]; then
         config_invalid "symlinks are not allowed for the file or its .tarnished directory"
         return 1
     fi
@@ -606,13 +612,16 @@ main() {
         local reason="init permission_mode is '${permission_mode:-missing}'"
         fail_run "${reason}, not ${AGY_PERMISSION_MODE}" "ERROR" "$conversation_id" "$error_field"
     fi
-    if [[ -n "$REVIEW_MODEL" ]]; then
+    # Compared inside jq: command substitution would strip a trailing newline
+    # and drop NULs, so "m-1\n" would pass for m-1. The printed value is only
+    # a sanitized copy for the message.
+    if [[ -n "$REVIEW_MODEL" ]] &&
+        ! jq -e --arg model "$REVIEW_MODEL" '.init.model == $model' <<< "$inits" > /dev/null; then
         local init_model
-        init_model="$(jq -r '.init.model // "" | strings' <<< "$inits")"
-        if [[ "$init_model" != "$REVIEW_MODEL" ]]; then
-            fail_run "init model is '${init_model:-missing}', not the requested '${REVIEW_MODEL}'" \
-                "MODEL_MISMATCH" "$conversation_id" "$error_field"
-        fi
+        init_model="$(jq -r '.init.model // "" | strings | .[0:128] | gsub("[^ -~]"; "?")' \
+            <<< "$inits")"
+        fail_run "init model is '${init_model:-missing}', not the requested '${REVIEW_MODEL}'" \
+            "MODEL_MISMATCH" "$conversation_id" "$error_field"
     fi
 
     if [[ "$rc" -ne 0 ]]; then
