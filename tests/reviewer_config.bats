@@ -13,10 +13,18 @@ bats_require_minimum_version 1.5.0
 
 SCRIPT_DIR="$(cd "$(dirname "$BATS_TEST_FILENAME")/.." && pwd)"
 
-# Tracked files outside the excluded trees that match the ERE "$1".
+# Tracked files outside the excluded trees that match the ERE "$1", sorted.
+# git grep exits 1 for no match; any other nonzero status is an execution
+# error and fails the caller instead of reading as "no match".
 _tracked_matches() {
-    git -C "$SCRIPT_DIR" grep -lE "$1" -- . \
-        ':!docs/design' ':!docs/review' ':!tests' || true
+    local out rc=0
+    out="$(git -C "$SCRIPT_DIR" grep -lE "$1" -- . \
+        ':!docs/design' ':!docs/review' ':!tests')" || rc=$?
+    if [[ "$rc" -gt 1 ]]; then
+        echo "git grep failed with status ${rc}" >&2
+        return "$rc"
+    fi
+    [[ -z "$out" ]] || LC_ALL=C sort <<< "$out"
 }
 
 @test "Codex config pins gpt-6.3-astra at high effort and matches the template" {
@@ -29,33 +37,31 @@ _tracked_matches() {
 }
 
 @test "the previous Codex model id appears in no distributed file" {
-    run _tracked_matches 'gpt-6-astra'
+    run --separate-stderr _tracked_matches 'gpt-6-astra'
     assert_success
     assert_output ""
 }
 
-@test "a Gemini model id appears only in the two review-agy.json copies" {
+@test "a Gemini model id appears only in, and in both of, the two review-agy.json copies" {
     # Matches ids such as gemini-4-neon-high, not ~/.gemini, GEMINI_API_KEY
     # or the provider name "gemini".
-    local file
-    while IFS= read -r file; do
-        [[ -n "$file" ]] || continue
-        case "$file" in
-            .tarnished/review-agy.json | templates/agy/.tarnished/review-agy.json) ;;
-            *) fail "Gemini model id outside the agy review configuration: $file" ;;
-        esac
-    done < <(_tracked_matches 'gemini-[A-Za-z0-9]')
+    run --separate-stderr _tracked_matches 'gemini-[A-Za-z0-9]'
+    assert_success
+    assert_output "$(printf '%s\n' .tarnished/review-agy.json \
+        templates/agy/.tarnished/review-agy.json)"
 }
 
-@test "a GPT model id appears only in the two .codex/config.toml copies" {
-    local file
-    while IFS= read -r file; do
-        [[ -n "$file" ]] || continue
-        case "$file" in
-            .codex/config.toml | templates/codex/.codex/config.toml) ;;
-            *) fail "GPT model id outside the Codex configuration: $file" ;;
-        esac
-    done < <(_tracked_matches 'gpt-[0-9]')
+@test "a GPT model id appears only in, and in both of, the two .codex/config.toml copies" {
+    run --separate-stderr _tracked_matches 'gpt-[0-9]'
+    assert_success
+    assert_output "$(printf '%s\n' .codex/config.toml templates/codex/.codex/config.toml)"
+}
+
+@test "_tracked_matches fails on a git grep execution error" {
+    # An invalid ERE makes git grep exit with a status other than 0 or 1.
+    run --separate-stderr _tracked_matches '('
+    assert_failure
+    [[ "$stderr" == *"git grep failed"* ]]
 }
 
 @test "the shipped review-agy.json passes the runner's validation and consistency rule" {
