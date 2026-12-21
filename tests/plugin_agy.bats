@@ -56,6 +56,7 @@ _assert_order() {
 @test "--agy scaffold installs the agy assets and no unshipped files" {
     _scaffold --lang rust --agy
     cmp "$SCRIPT_DIR/templates/agy/.agents/mcp_config.json" .agents/mcp_config.json
+    cmp "$SCRIPT_DIR/templates/agy/.tarnished/review-agy.json" .tarnished/review-agy.json
     [[ -f AGENTS.md ]]
     cmp "$SCRIPT_DIR/templates/codex/.agents/skills/flow/references/execution-agy.md" \
         .agents/skills/flow/references/execution-agy.md
@@ -139,12 +140,33 @@ _assert_order() {
     assert_equal "$(grep "^[<>]" <<< "$output")" "$(printf "> %s\n> %s\n> " "$AGY_MARKER" "!.agents/mcp_config.json")"
 }
 
+@test "#339 .tarnished/review-agy.json is tracked by git in an --agy project" {
+    _scaffold --lang rust --agy
+    git init -q .
+    run git check-ignore -q .tarnished/review-agy.json
+    assert_failure
+    # No gitignore block is added for it: .tarnished/ is tracked as it is.
+    run grep -c "review-agy" .gitignore
+    assert_output "0"
+}
+
+@test "#339 Claude-only and --codex scaffolds install no .tarnished/review-agy.json" {
+    _scaffold --lang rust
+    [[ ! -e .tarnished/review-agy.json ]]
+    cd /
+    rm -rf "$SCRATCH/proj"
+    _scaffold --lang rust --codex
+    [[ ! -e .tarnished/review-agy.json ]]
+}
+
 @test "manifest records agy ids and never hash-tracks .agents/mcp_config.json" {
     _scaffold --lang rust --primary agy --reviewer claude
     run jq -c '.scaffold_options | {primary_agent_id, review_agent_id, installed_agents}' \
         .tarnished-manifest.json
     assert_output '{"primary_agent_id":"agy","review_agent_id":"claude","installed_agents":["claude","agy"]}'
     run jq -e '.files | has(".agents/mcp_config.json")' .tarnished-manifest.json
+    assert_failure
+    run jq -e '.files | has(".tarnished/review-agy.json")' .tarnished-manifest.json
     assert_failure
     run jq -e '.files | has(".devcontainer/scripts/setup_agy.sh")' .tarnished-manifest.json
     assert_success
@@ -208,4 +230,6 @@ _plugin_env() {
     [[ -f "$T/.agents/mcp_config.json" ]]
     # mcp_config.json is refresh-managed: it is excluded from tracking.
     [[ -z "${MANIFEST_TRACKED[.agents/mcp_config.json]:-}" ]]
+    cmp "$SCRIPT_DIR/templates/agy/.tarnished/review-agy.json" "$T/.tarnished/review-agy.json"
+    [[ -z "${MANIFEST_TRACKED[.tarnished/review-agy.json]:-}" ]]
 }
