@@ -508,7 +508,7 @@ Loaded by `setup.sh` in `--create-manifest` and `--upgrade` modes. Provides mani
 | --- | --- | --- |
 | `MANIFEST_FILENAME` | `.tarnished-manifest.json` | Per-scope manifest filename |
 | `MANIFEST_SUPPORTED_VERSION` | `2` | Read v1 only for conservative migration; reject newer unsupported versions |
-| `MANIFEST_EXCLUDE_GLOBS` | array | FR-3 exclusion list. Merge-/dynamic-/user-owned files: `.gitignore`, `.tarnished-manifest.json`, `modules.json`, `docker-compose.yml`, `CLAUDE.md`, `AGENTS.md`, `README.md`, `.claude/settings.json`, `.claude/settings.local.json`, `.devcontainer/devcontainer.json`, `.codex/config.local.toml`. Always-latest directory-managed (#279/#281): `.claude/commands{,/*}`, `.claude/skills{,/*}`, `.claude/scripts{,/*}` and the `.local` sidecars. Always-latest file-managed (#279): `.claude/rules/shell.md`; agent destinations refreshed by derived rows: `.codex/config.toml`, `.agents/mcp_config.json` (#336). User-owned CI / GitHub configuration (#286): `.github{,/*}`. |
+| `MANIFEST_EXCLUDE_GLOBS` | array | FR-3 exclusion list. Merge-/dynamic-/user-owned files: `.gitignore`, `.tarnished-manifest.json`, `modules.json`, `docker-compose.yml`, `CLAUDE.md`, `AGENTS.md`, `README.md`, `.claude/settings.json`, `.claude/settings.local.json`, `.devcontainer/devcontainer.json`, `.codex/config.local.toml`. Always-latest directory-managed (#279/#281): `.claude/commands{,/*}`, `.claude/skills{,/*}`, `.claude/scripts{,/*}` and the `.local` sidecars. Always-latest file-managed (#279): `.claude/rules/shell.md`; agent destinations refreshed by derived rows: `.codex/config.toml`, `.agents/mcp_config.json` (#336), `.tarnished/review-agy.json` (#339). User-owned CI / GitHub configuration (#286): `.github{,/*}`. |
 
 | Function | Signature | Returns | Side effects |
 | --- | --- | --- | --- |
@@ -583,13 +583,13 @@ Vendor-neutral lifecycle skills read by every agent that loads `.agents/skills` 
 `flow/references/execution.md` holds only shared rules (scope/continuity, erd lookup, capability-level tool mapping, the role rule, role-override resolution, delegation, independent review, verification) and routes each agent to `execution-<agent id>.md` in the same directory; `execution-codex.md` carries the Codex tool translation, session defaults, `$<skill>` invocation and the `--dangerously-bypass-approvals-and-sandbox` note. `execution-agy.md` (#336) carries the Antigravity CLI equivalents:
 
 - tool translation (Bash → `run_command`, Agent → `invoke_subagent` with the built-in `self` / `research` subagents);
-- session defaults: the user's own `/model` / `/effort`; Tarnished pins nothing and ships no repository-level `agy` settings;
+- session defaults: the interactive session uses the user's own `/model` / `/effort`, which Tarnished does not change; the one repository-level `agy` setting is the external-review model and effort in `.tarnished/review-agy.json`, passed by `review-agy.sh` to review runs only (#339);
 - `/issue` … `/flow` skill slash commands (`/skills reload`);
 - the erd lookup;
 - the note that `agy` is run as reviewer only through `.claude/scripts/review-agy.sh`;
 - the `--dangerously-skip-permissions` note.
 
-`agy` also discovers `.agents/mcp_config.json` (agy-owned, context7). `AGENTS.md` (copy-once, project-owned afterwards) names no vendor list.
+`agy` also discovers `.agents/mcp_config.json` (agy-owned, context7). `.tarnished/review-agy.json` (agy-owned, #339) is read only by the reviewer runner, never by `agy` itself. `AGENTS.md` (copy-once, project-owned afterwards) names no vendor list.
 
 **Role rule.** `execution.md`, `AGENTS.md` and `.tarnished/workflows/README.md` carry the role rule (data-model.md, the agent-profile resolution contract) verbatim, between `<!-- role-rule:start -->` / `<!-- role-rule:end -->`. `tests/agent_definition.bats` asserts that the three spans are byte-identical. The rule lets an agent decide whether it is primary:
 
@@ -674,14 +674,14 @@ A pull request is outward-facing and a merge is irreversible, which is why neith
 
 Triggers include a requirement-level ambiguity producing different public interfaces, a design/convention conflict whose resolution would violate required behavior, or a required prerequisite that cannot be recovered within scope. Routine choices and recoverable inputs do not trigger escalation. The orchestrator resolves the question, or escalates when the answer is the user's to give.
 
-### Role → model and effort binding (#312, #333)
+### Role → model and effort binding (#312, #333, #339)
 
 | Role | Model channel | Model | Effort channel | Effort |
 | --- | --- | --- | --- | --- |
 | `orchestrator` | `.claude/settings.json :: model` | `claude-fable-5-2` | `.claude/settings.json :: effortLevel` (`low`\|`medium`\|`high`\|`xhigh`) | `high` |
 | `designer` | `.claude/agents/designer.md` frontmatter `model:` | `claude-opus-5-5[1m]` | `.claude/agents/designer.md` frontmatter `effort:` (`low`\|`medium`\|`high`\|`xhigh`\|`max`) | `high` |
 | `executor` | `.claude/agents/executor.md` frontmatter `model:` | `claude-opus-5-5` | `.claude/agents/executor.md` frontmatter `effort:` (same set) | `medium` |
-| `external-reviewer` | Selected reviewer row's source in the `/review` reviewer table (Codex: `.codex/config.toml :: model`) | Codex default: `gpt-6-astra` | Same row (Codex: `.codex/config.toml :: model_reasoning_effort`) | Codex default: `high` |
+| `external-reviewer` | Selected reviewer row's source in the `/review` reviewer table (Codex: `.codex/config.toml :: model`; Antigravity CLI: `.tarnished/review-agy.json :: model`) | Codex default: `gpt-6.3-astra`; Antigravity CLI default: `gemini-4-neon-high` | Same row (Codex: `.codex/config.toml :: model_reasoning_effort`; Antigravity CLI: `.tarnished/review-agy.json :: effort`) | Codex default: `high`; Antigravity CLI default: `high` |
 
 The table describes Claude dispatch. Codex-native `designer` and `executor` inherit the active Codex session model and reasoning effort unless a supported explicit override is set; Claude frontmatter `model:` and `effort:` do not apply to Codex. `roles.<role>.model` defaults to `null` for the three primary roles; `external-reviewer` has no model key, and no role has an effort key. A non-null override is vendor-specific to the actual dispatcher, including in `dual` mode. Keep it `null` for a profile shared across vendors, and report incompatible overrides rather than translating them. Claude dispatch model precedence is profile override → agent frontmatter → session inheritance; Claude dispatch effort precedence is `CLAUDE_CODE_EFFORT_LEVEL` → agent frontmatter → session effort. The session's own effort is the per-model `modelSettings.<model-id>.effortLevel` (written by `/effort`) when present, otherwise the top-level `effortLevel`. Codex precedence is supported profile override → active Codex session. `code-reviewer` carries no pin and inherits the session model and effort. `merge_claude_settings` carries both `model` and `effortLevel` through every scaffold merge (regression-tested in `tests/common_json.bats`).
 
@@ -692,7 +692,7 @@ Phase 2 of `.claude/skills/review/SKILL.md` resolves the reviewer from a table w
 | Id | Flags | Kind | Availability | Invocation | Model / effort source | Artifact label | When unavailable |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `codex` | `--codex` (exec), `--builtin` (built-in review, opt-in only) | external CLI | `command -v codex` | ``echo "${REVIEW_PROMPT}" \| codex exec - -C "$ISSUE_WORKTREE" --sandbox read-only -c model=… -c model_reasoning_effort=…`` (omit `-c` for `default`); builtin: `codex review --base "$BASE_COMMIT"` (no ground truths — recorded) | `ISSUE_WORKTREE/.codex/config.toml` (`default` when unset) | `Codex CLI (model: …, reasoning effort: …)` | `npm install -g @openai/codex`; `codex login` |
-| `agy` (#336) | `--agy` | external CLI | `bash .claude/scripts/review-agy.sh --probe` exits 0: binary on PATH or at `~/.local/bin/agy`, and `agy models` signed in or `GEMINI_API_KEY` set | Phase 3D: `bash <session project root>/.claude/scripts/review-agy.sh --worktree "$ISSUE_WORKTREE" --prompt-file <tmp> --meta-file <tmp>` (contract below) | the user's saved `~/.gemini/antigravity-cli/settings.json :: model` label as `<label> (configured)`, else `default`; effort always `inherited`: `agy`'s own session setting, not resolved by the runner (no `--model` / `--effort` passed) | `Antigravity CLI (model: …, reasoning effort: inherited)` | install: `curl -fsSL https://antigravity.google/cli/install.sh \| bash` (or rebuild with `--agy`); sign in: run `agy` once, or export `GEMINI_API_KEY` |
+| `agy` (#336) | `--agy` | external CLI | `bash .claude/scripts/review-agy.sh --probe` exits 0: binary on PATH or at `~/.local/bin/agy`, and `agy models` signed in or `GEMINI_API_KEY` set | Phase 3D: `bash <session project root>/.claude/scripts/review-agy.sh --worktree "$ISSUE_WORKTREE" --prompt-file <tmp> --meta-file <tmp>` (contract below) | `ISSUE_WORKTREE/.tarnished/review-agy.json :: model`, `:: effort` (#339), read and validated by the runner and reported in its meta file; an absent file or unset value falls back to the saved `~/.gemini/antigravity-cli/settings.json :: model` label as `<label> (configured)`, else `default`, and effort `inherited` | `Antigravity CLI (model: <meta model>, reasoning effort: <meta effort>)` | install: `curl -fsSL https://antigravity.google/cli/install.sh \| bash` (or rebuild with `--agy`); sign in: run `agy` once, or export `GEMINI_API_KEY` |
 | `claude` | `--claude` | native | only when the current session is Claude Code | `code-reviewer` subagent (general-purpose read-only subagent if absent) | session (no pin) | `Claude Code code-reviewer (…)`, marked fallback when reached by rung 4 | — |
 
 Ladder:
@@ -706,14 +706,24 @@ With a dual profile (`review_agent_id: none`), a Claude session reaches Codex at
 
 **`.claude/scripts/review-agy.sh` (#336)**. `--probe` | `--worktree <dir> --prompt-file <file> [--meta-file <file>] [--timeout <s>=1800]`.
 
-- **Exit codes**: 0 available / review succeeded (stdout = response); 2 usage, including an invalid `--meta-file`; 3 unavailable, including a missing `jq`, `git`, `timeout`, `sha256sum` or `find`; 4 run failed, including a timeout (124 or 137) and a change scan that could not complete; 5 changed inside the worktree or its git directories.
-- **`--meta-file`**: a regular, non-symlink path whose directory exists, outside the worktree and its git directories. It is written atomically (temporary file in the same directory, then `mv -T`) with `effort: "inherited"`.
-- **Invocation**: `timeout --kill-after=30 <s> agy --input-format stream-json --output-format stream-json --disable-slash-commands --settings '<session JSON>'`, run from the worktree, with one `{"event":"user","message":{"content":<prompt>}}` line on stdin built by `jq --rawfile`. Never `-p` (argv, 128 KiB limit), `--mode`, `--model`, `--effort` or `--dangerously-skip-permissions`.
+- **Exit codes**:
+  - 0: available, or the review succeeded (stdout = response);
+  - 2: usage, including an invalid `--meta-file`;
+  - 3: unavailable, including a missing `jq`, `git`, `timeout`, `sha256sum` or `find`;
+  - 4: run failed, including a timeout (124 or 137), a change scan that could not complete, an invalid review configuration (#339) and an `init.model` that differs from the requested model (#339);
+  - 5: changed inside the worktree or its git directories.
+- **Review configuration (#339)**: after the probe, the runner reads `<toplevel of --worktree>/.tarnished/review-agy.json` (data-model.md schema). The path is derived from `--worktree`; there is no CLI option, and `--probe` never reads it.
+  - **Absent or unreadable** (warning): nothing is passed.
+  - **Invalid** → exit 4 `CONFIG_INVALID`, and no headless run starts. Invalid means: a symlinked file or `.tarnished`, a non-regular file, more than 4096 bytes, not exactly one JSON object, an unknown key, a model outside `\A[A-Za-z0-9][A-Za-z0-9._-]{0,127}\z`, an effort outside `none|low|medium|high|xhigh|max`, or a model whose effort suffix disagrees with `effort`.
+
+  The values are checked in jq with `\A…\z` anchors (jq's `$` also matches before a final newline), re-checked in bash, and passed as separate argv elements; they are never `eval`ed.
+- **`--meta-file`**: a regular, non-symlink path whose directory exists, outside the worktree and its git directories. It is written atomically (temporary file in the same directory, then `mv -T`). Fields: data-model.md `AgyReviewMeta` (`model`, `effort`, `config`, `model_confirmed`, …).
+- **Invocation**: `timeout --kill-after=30 <s> agy --input-format stream-json --output-format stream-json --disable-slash-commands --settings '<session JSON>' [--model <M>] [--effort <E>]`, run from the worktree, with one `{"event":"user","message":{"content":<prompt>}}` line on stdin built by `jq --rawfile`. `--model` / `--effort` appear exactly when the configuration sets them (#339). Never `-p` (argv, 128 KiB limit), `--mode` or `--dangerously-skip-permissions`.
 - **Session JSON**: data-model.md `AgyReviewSettings`.
 - **Probe**: `timeout --kill-after=5 20 agy models` succeeding (124 or 137 count as a timeout), with non-empty output and no "sign in" text → account. Else a non-empty `GEMINI_API_KEY` → api-key, which adds `modelProvider: "gemini"` to the session. Else unavailable. No headless run starts unprobed, avoiding the ~61 s OAuth wait.
 - **Success**: every item is required.
   - `agy` exit 0, not timed out.
-  - Exactly one `init` event, whose `permission_mode` is `request-review`.
+  - Exactly one `init` event, whose `permission_mode` is `request-review`. When a model was requested, its `init.model` equals that model (#339; otherwise `MODEL_MISMATCH`). A requested model or effort that `agy` rejects yields no `init` event, so this check fails with exit 4, and the message points at `.tarnished/review-agy.json`.
   - Exactly one `result` event, with `status == "SUCCESS"` and a non-empty response.
   - A **complete verdict line**: a line that, apart from Markdown emphasis and whitespace, is exactly `Overall: <APPROVE|REQUEST_CHANGES|COMMENT>`. A substring elsewhere in a line does not count.
   - No change detected inside the reviewed worktree or its git directories (`--absolute-git-dir`, `--git-common-dir`). Two checks find changes:
@@ -734,7 +744,7 @@ Project-level Codex CLI configuration written verbatim into downstream projects 
 
 | Key | Default value |
 | --- | --- |
-| `model` | `"gpt-6-astra"` |
+| `model` | `"gpt-6.3-astra"` |
 | `model_reasoning_effort` | `"high"` |
 | `approval_policy` | `"on-request"` |
 | `sandbox_mode` | `"workspace-write"` |
@@ -744,6 +754,18 @@ Validate configuration with `codex exec --strict-config` and a minimal runtime c
 When Codex is the external reviewer, this file supplies its default model and reasoning effort; the same defaults also apply to Codex-primary sessions. `roles.external-reviewer` has no `model` or `reasoning_effort` fields: the selected reviewer owns its configuration. `/review` records the actual runtime model and effort when available, labeling values read only from configuration as configured rather than resolved. `roles.external-reviewer.agent` selects which reviewer runs.
 
 The workspace's own `/workspace/.codex/config.toml` MUST stay in sync with this template default so a `/review` run inside the tarnished repo behaves identically to a `/review` run inside any newly bootstrapped downstream project.
+
+### `templates/agy/.tarnished/review-agy.json` (#339)
+
+The Antigravity CLI external-review configuration, installed by `templates/agy/plugin.sh :: plugin_copy` (`copy_with_confirm`) and refreshed as an agy-owned agent destination. Schema, validation and refresh ownership are in `data-model.md::.tarnished/review-agy.json schema`.
+
+| Key | Default value |
+| --- | --- |
+| `$comment` | guidance text (ignored) |
+| `model` | `"gemini-4-neon-high"` (Gemini Neon (High)) |
+| `effort` | `"high"` |
+
+It is the only declaration site of the `agy` review model and effort, and the only distributed file that may name a Gemini model id. `tests/reviewer_config.bats` guards both. Validate a change with `agy models` (the id must be listed) and one runner run whose meta file reports `model_confirmed: true`. The workspace copy `/workspace/.tarnished/review-agy.json` is held byte-identical by `verify-mirrors.sh`. `/review` never reads the file itself: the runner reads it from the reviewed worktree and reports the values in its meta file.
 
 ### Generated install contract (#325)
 
@@ -905,13 +927,13 @@ Agent gating (#335, replaces `codex_selected`): the script embeds a byte-identic
 - the same manifest keys;
 - for Codex only, the frozen pre-identifier-key evidence: an owned destination present on disk, plus `legacy_codex_evidence` (`ai_profile` ∈ {codex-main, dual}, `codex_enabled == true`, `.agents/skills` present while the profile is absent or pre-#335-shaped).
 
-Since #336, own-destination evidence is confined to that frozen Codex branch. Agents introduced after identifier keys (`agy`) are enabled by ids only, so a user-authored `.agents/mcp_config.json` in a project without `agy` is skipped (no reconcile, backup or state entry). The Codex result is identical to #335 for every input. Unknown ids are ignored. `shared_assets_enabled` = an enabled `reads_shared` agent, or `.agents/skills` exists. The invalid-profile warning text is unchanged. With `use_default_managed_paths: true` the effective catalog is the upstream default catalog, then `.claude/settings.json`, then one row per agent destination `templates/<id>/<dst> → <dst>` derived from the definition block (#336; Codex: `.codex/config.toml`, agy: `.agents/mcp_config.json`), each skipped when a row already covers the destination, then `valid_catalog`. Explicit mappings receive no derived rows. Every change to this script appends the previously shipped hash to `scripts/lib/refresh-legacy.json :: helper_hashes` (#336 appends the #335 updater, `091017e`).
+Since #336, own-destination evidence is confined to that frozen Codex branch. Agents introduced after identifier keys (`agy`) are enabled by ids only, so a user-authored `.agents/mcp_config.json` or `.tarnished/review-agy.json` in a project without `agy` is skipped (no reconcile, backup or state entry). The Codex result is identical to #335 for every input. Unknown ids are ignored. `shared_assets_enabled` = an enabled `reads_shared` agent, or `.agents/skills` exists. The invalid-profile warning text is unchanged. With `use_default_managed_paths: true` the effective catalog is the upstream default catalog, then `.claude/settings.json`, then one row per agent destination `templates/<id>/<dst> → <dst>` derived from the definition block (#336; Codex: `.codex/config.toml`, agy: `.agents/mcp_config.json`, `.tarnished/review-agy.json` since #339), each skipped when a row already covers the destination, then `valid_catalog`. Explicit mappings receive no derived rows. Every change to this script appends the previously shipped hash to `scripts/lib/refresh-legacy.json :: helper_hashes` and keeps those bytes as a test fixture: #336 appended the #335 updater (`091017e`, `tests/fixtures/refresh-assets.pre-336.sh`), and #339 appends the #336 updater (`2942806`, `sha256:2b1d7f10…`, `tests/fixtures/refresh-assets.pre-339.sh`). Until replaced, the #336 updater does not install `.tarnished/review-agy.json`; the reviewer then behaves as before #339.
 
 Dry-run prints concrete file decisions with no target/persistent-cache writes; unavailable source is an explicitly incomplete preview. Warn with recovery hints on runtime failures and return 0; only unknown CLI flags return 1. Summaries distinguish installed, backed-up, unchanged, preserved/unsafe, removals and failures, and report backup locations.
 
 ### `templates/agent-workflows/.tarnished/refresh.json`
 
-Project-owned schema 1, with optional `use_default_managed_paths`. See data-model.md for the full ownership/state contract. Defaults cover Claude assets/settings, the shared `.agents` skills and Codex's `.codex/config.toml` (each applied per the agent gating above; sources unchanged by #335), shared lifecycle contract files and the erd projection. Agent destinations added after #335 (`.agents/mcp_config.json`) are not catalog rows; the current updater derives them in code (above), because already-deployed updaters read this upstream file without gating them. The catalog keeps nonoverlapping destination mappings and matching `.local` sidecars. The template/workspace copies and manifest exclusion lists remain synchronized. Runtime never rewrites project config/profile. Setup migrates only missing or exactly recognized legacy default catalogs; custom/empty mappings remain explicit project choices.
+Project-owned schema 1, with optional `use_default_managed_paths`. See data-model.md for the full ownership/state contract. Defaults cover Claude assets/settings, the shared `.agents` skills and Codex's `.codex/config.toml` (each applied per the agent gating above; sources unchanged by #335), shared lifecycle contract files and the erd projection. Agent destinations added after #335 (`.agents/mcp_config.json`, `.tarnished/review-agy.json`) are not catalog rows; the current updater derives them in code (above), because already-deployed updaters read this upstream file without gating them. The catalog keeps nonoverlapping destination mappings and matching `.local` sidecars. The template/workspace copies and manifest exclusion lists remain synchronized. Runtime never rewrites project config/profile. Setup migrates only missing or exactly recognized legacy default catalogs; custom/empty mappings remain explicit project choices.
 
 ### `templates/core/plugin.sh::plugin_post_copy` — refresh-assets wiring (#279)
 
@@ -1045,6 +1067,8 @@ Single mode: takes the `else` branch for all plugins → identical to today's be
 | `--ai-profile dual` with `--agy` (or any non-dual agent install) | shell error, exit 1 | `agent_selection_resolve` (#336) |
 | `agy` reviewer: not installed / not signed in and no `GEMINI_API_KEY` | `review-agy.sh` exit 3 with hint; the row is unavailable under the shared ladder rules (explicit flag stops, otherwise falls through) | `/review` (#336) |
 | `agy` reviewer run failed / worktree changed | `review-agy.sh` exit 4 / 5; a failed external run under the shared rule (show error output, offer the Claude-native fallback), never saved as a review | `/review` (#336) |
+| `agy` review configuration invalid, model/effort rejected by `agy`, or `init.model` ≠ requested | `review-agy.sh` exit 4 (`CONFIG_INVALID` / `ERROR` / `MODEL_MISMATCH`), message names `.tarnished/review-agy.json`; never a fallback to another model, never saved as a review | `/review` (#339); fix the file on the branch or set the value to `null` |
+| `agy` review configuration unreadable (permissions) | Warning; treated as absent (nothing passed, `inherited` effort) | `review-agy.sh` (#339) |
 | `mise_toml_ensure` invalid arguments or write failure | `print_error`, return 1 → caller `print_warning` | Scaffold continues; original `mise.toml` untouched (#325) |
 | Plugin OS block without a `SHELL` anchor | `print_warning`, return 0 | `dockerfile_add_os_packages` (#325); packages listed for manual addition |
 | Target `Dockerfile.dev` predates the mise runtime layer | `print_warning` once | `execute_plugin_dockerfiles` (#325); points at docs/maintenance.md |
