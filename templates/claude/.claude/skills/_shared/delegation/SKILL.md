@@ -49,8 +49,8 @@ A non-null `roles.<role>.model` is specific to the vendor of the actual dispatch
 | Role | Model channel | Model | Effort channel | Effort |
 | --- | --- | --- | --- | --- |
 | `orchestrator` | `.claude/settings.json :: model` | `claude-fable-5-2` | `.claude/settings.json :: effortLevel` | `high` |
-| `designer` | `.claude/agents/designer.md` frontmatter `model:` | `claude-opus-5-5[1m]` | `.claude/agents/designer.md` frontmatter `effort:` | `high` |
-| `executor` | `.claude/agents/executor.md` frontmatter `model:` | `claude-opus-5-5` | `.claude/agents/executor.md` frontmatter `effort:` | `medium` |
+| `designer` | `.claude/agents/designer.md` frontmatter `model:` | `claude-opus-5-6[1m]` | `.claude/agents/designer.md` frontmatter `effort:` | `high` |
+| `executor` | `.claude/agents/executor.md` frontmatter `model:` | `claude-sonnet-5-6` | `.claude/agents/executor.md` frontmatter `effort:` | `high` |
 | `external-reviewer` | the selected reviewer row's source in `.claude/skills/review/SKILL.md` (Codex: `.codex/config.toml :: model`; Antigravity CLI: `.tarnished/review-agy.json :: model`) | reviewer-owned | the selected row's source (Codex: `.codex/config.toml :: model_reasoning_effort`; Antigravity CLI: `.tarnished/review-agy.json :: effort`) | reviewer-owned |
 
 The orchestrator is the session rather than a subagent, so no frontmatter channel reaches it; `.claude/settings.json` is its only channel — `model`, read once at session start, and the top-level `effortLevel` (`low`, `medium`, `high` or `xhigh`; `max` is not accepted there). A per-model `modelSettings.<model-id>.effortLevel` entry, which `/effort` writes, takes precedence over the top-level key, so a developer's own `/effort` choice wins over the shipped default.

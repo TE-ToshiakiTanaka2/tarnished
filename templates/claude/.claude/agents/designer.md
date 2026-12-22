@@ -2,7 +2,7 @@
 name: designer
 description: Authors design artifacts for a GitHub Issue whose specification is already settled — the per-issue delta under docs/design/#{issue}/ plus the regenerated shared snapshot. Use from /design after the issue has been read and the branch resolved. Not a decision-maker on scope, and not a code reviewer.
 tools: Read, Grep, Glob, Write, Edit, Bash
-model: claude-opus-5-5[1m]
+model: claude-opus-5-6[1m]
 effort: high
 ---
 
